@@ -270,6 +270,15 @@ impl fmt::Debug for TransferResult {
     }
 }
 
+/// The input of an add or update that changed nothing, handed back so the form can be
+/// rebuilt. Wipes itself on drop.
+pub struct Returned {
+    /// The input. A recovery phrase comes back without its words.
+    pub input: ItemInput,
+    /// Whether the input had words that did not come back, so they must be typed again.
+    pub phrase_dropped: bool,
+}
+
 /// The worker's answer: the session handed back, and how the work went.
 pub struct WorkDone {
     /// The session, unlocked on success.
@@ -280,9 +289,9 @@ pub struct WorkDone {
     pub result: Result<(), CoreError>,
     /// The id of the item an add made. Present for an add that returned an id.
     pub added: Option<ItemId>,
-    /// The input of an add or update that failed with `TooLargeToSave`, handed back so
-    /// the form can be rebuilt. Always `None` otherwise. Wipes itself on drop.
-    pub returned: Option<ItemInput>,
+    /// The input of an add or update that failed and changed nothing. `None` when it
+    /// worked, or when the change is in the open vault and only the save failed.
+    pub returned: Option<Returned>,
     /// The outcome of an import or export job. `None` for every other kind.
     pub transfer: Option<TransferResult>,
     /// The recovery phrase a successful reveal hands back. Wipes itself on drop.
@@ -343,23 +352,13 @@ pub fn spawn(
                 Job::Add(input) => {
                     let backup = backup_input(&input);
                     let result = session.add_item(input).map(|id| added = Some(id));
-                    keep_on_too_large(&result, backup, &mut returned);
+                    hand_back(&result, session.is_dirty(), backup, &mut returned);
                     result
                 }
-                Job::Update(id, mut input) => {
-                    // The backup is taken first, so it holds the custom fields too.
+                Job::Update(id, input) => {
                     let backup = backup_input(&input);
-                    // `update_item` ignores `input.fields`: they are set afterwards.
-                    let fields = core::mem::take(&mut input.fields);
-                    let result = session.update_item(id, input).and_then(|()| {
-                        session.set_custom_fields(id, fields)?;
-                        if session.is_dirty() {
-                            session.save()
-                        } else {
-                            Ok(())
-                        }
-                    });
-                    keep_on_too_large(&result, backup, &mut returned);
+                    let result = session.update_item_and_fields(id, input);
+                    hand_back(&result, session.is_dirty(), backup, &mut returned);
                     result
                 }
                 Job::SetFavourite { id, on } => session.set_favourite(id, on),
@@ -462,9 +461,8 @@ fn preview_file(session: &Session<FsStore>, path: &std::path::Path) -> TransferR
 /// A zeroizing copy of an input, custom fields included, so it survives core consuming
 /// the original. A recovery phrase comes back without its words, because core never hands
 /// them out without the password; the rest of the form is kept. `None` when a custom
-/// field breaks a field rule (core then refuses the input before any `TooLargeToSave`, so
-/// the backup would never be handed back).
-fn backup_input(input: &ItemInput) -> Option<ItemInput> {
+/// field breaks a field rule, which the form checks before it makes a job.
+fn backup_input(input: &ItemInput) -> Option<Returned> {
     let copy = |secret: &SecretText| SecretText::new(secret.expose().to_owned());
     let data = match &input.data {
         ItemData::Login {
@@ -501,12 +499,18 @@ fn backup_input(input: &ItemInput) -> Option<ItemInput> {
         .map(copy_field)
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
-    Some(ItemInput {
-        fields,
-        title: input.title.clone(),
-        category: input.category,
-        favourite: input.favourite,
-        data,
+    Some(Returned {
+        input: ItemInput {
+            fields,
+            title: input.title.clone(),
+            category: input.category,
+            favourite: input.favourite,
+            data,
+        },
+        phrase_dropped: matches!(
+            &input.data,
+            ItemData::RecoveryPhrase { phrase, .. } if !phrase.is_empty()
+        ),
     })
 }
 
@@ -537,16 +541,35 @@ fn copy_field(field: &CustomField) -> Result<CustomField, FieldError> {
     try_field(Text::new(field.label().to_owned()), value, field.expiry())
 }
 
-/// Hands the backup back only when the change was undone for being too large. In every
+/// Hands the backup back when the change failed and is not in the open vault. In every
 /// other case it drops here, and so wipes.
-fn keep_on_too_large<T>(
-    result: &Result<T, CoreError>,
-    backup: Option<ItemInput>,
-    returned: &mut Option<ItemInput>,
+fn hand_back(
+    result: &Result<(), CoreError>,
+    dirty: bool,
+    backup: Option<Returned>,
+    returned: &mut Option<Returned>,
 ) {
-    if matches!(result, Err(CoreError::Vault(VaultError::TooLargeToSave))) {
+    if let Err(e) = result
+        && !waits_in_memory(e, dirty)
+    {
         *returned = backup;
     }
+}
+
+/// Whether a change that failed to save is still in the open vault, waiting for a retry.
+/// The core takes a change back only when the vault has no room for it, and refuses a
+/// wrong one before it changes anything.
+pub(crate) fn waits_in_memory(e: &CoreError, dirty: bool) -> bool {
+    dirty
+        && match e {
+            CoreError::PasswordChangeUncertain(_) => true,
+            CoreError::Vault(VaultError::TooLargeToSave) => false,
+            CoreError::Store(_)
+            | CoreError::Vault(_)
+            | CoreError::Body(_)
+            | CoreError::MigrationFailed => true,
+            _ => false,
+        }
 }
 
 /// Calls the wake function when dropped.
@@ -688,8 +711,8 @@ mod tests {
         ];
 
         let backup = backup_input(&input).expect("a login has a backup");
-        assert_eq!(backup.fields.len(), input.fields.len());
-        for (copy, original) in backup.fields.iter().zip(&input.fields) {
+        assert_eq!(backup.input.fields.len(), input.fields.len());
+        for (copy, original) in backup.input.fields.iter().zip(&input.fields) {
             assert_eq!(copy.label(), original.label());
             assert_eq!(copy.kind(), original.kind());
             assert_eq!(copy.expiry(), original.expiry());
@@ -704,7 +727,7 @@ mod tests {
             };
             assert!(same, "field {} changed", copy.label());
         }
-        assert!(!format!("{:?}", backup.fields).contains("EXAMPLE"));
+        assert!(!format!("{:?}", backup.input.fields).contains("EXAMPLE"));
     }
 
     fn run(session: Session<FsStore>, job: Job) -> WorkDone {

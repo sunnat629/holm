@@ -362,6 +362,10 @@ impl HolmApp {
         };
         let outcome = session.lock();
         let typed = matches!(&self.screen, Screen::Vault(view) if view.has_unsaved_form());
+        let password_note = match &self.screen {
+            Screen::Vault(view) => view.password_note(),
+            _ => None,
+        };
         let clear_note = self.run_pending_clear();
         self.screen = Screen::Unlock(UnlockForm::new());
         self.focus = FieldFocus::None;
@@ -371,6 +375,10 @@ impl HolmApp {
             discarded_unsaved: outcome.discarded_unsaved || typed,
         };
         let mut line = messages::lock_line(&note, auto_lock);
+        if let Some(password_note) = password_note {
+            line.push(' ');
+            line.push_str(password_note);
+        }
         // Only a failed clear matters here: the password is still on the clipboard.
         // A clear that left someone else's copy alone is harmless.
         if clear_note.as_deref() == Some(messages::CLIPBOARD_NOT_CLEARED) {
@@ -548,10 +556,21 @@ impl HolmApp {
                 ctx.request_repaint();
             }
             Some(Err(TryRecvError::Empty)) => ctx.request_repaint_after(WORKER_POLL),
-            // The worker ended without an answer: it took the session with it. The
-            // vault file is untouched (create writes only after Argon2 succeeds).
+            // The worker ended without an answer: it took the session with it. Whether it
+            // had written the file is not known, so the text does not claim either.
             Some(Err(TryRecvError::Disconnected)) => {
-                self.screen = Screen::Fatal(messages::WORKER_LOST);
+                let changing = matches!(
+                    self.screen,
+                    Screen::Working {
+                        job: JobKind::ChangePassword,
+                        ..
+                    }
+                );
+                self.screen = Screen::Fatal(if changing {
+                    messages::WORKER_LOST_PASSWORD
+                } else {
+                    messages::WORKER_LOST
+                });
             }
         }
     }
@@ -903,6 +922,7 @@ impl HolmApp {
             }
             view.on_done(kind, &result, added, returned, &session);
             view.on_transfer_done(kind, transfer, &session);
+            view.settle_password(&session);
             if kind == JobKind::RevealPhrase {
                 // A wrong password or a throttled try stays on the gate, never fatal.
                 view.on_phrase_done(&result, phrase, self.ui_clock.monotonic());

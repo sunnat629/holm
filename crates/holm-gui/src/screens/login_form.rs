@@ -34,6 +34,7 @@ use super::vault::CHIP_NONE;
 use crate::fonts::display;
 use crate::messages;
 use crate::secret_input::{ITEM_SECRET_CAP, SecretInput};
+use crate::worker::Returned;
 
 /// Label of the title field.
 pub(crate) const TITLE_LABEL: &str = "Title";
@@ -43,7 +44,9 @@ pub(crate) const USERNAME_LABEL: &str = "Username";
 pub(crate) const URL_LABEL: &str = "Web address";
 /// Label of the password field.
 pub(crate) const PASSWORD_LABEL: &str = "Password";
-/// Label of the save button.
+/// Label of the button that goes back to the saved phrase.
+pub(crate) const KEEP_PHRASE_LABEL: &str = "Keep the saved phrase";
+/// Label of the button that saves the form.
 pub(crate) const SAVE_LABEL: &str = "Save";
 /// Label of the cancel button.
 pub(crate) const CANCEL_LABEL: &str = "Cancel";
@@ -231,6 +234,11 @@ fn notes_from(text: &SecretText) -> Option<SecretInput> {
 }
 
 impl Body {
+    /// Whether this is a recovery phrase with no words typed.
+    fn phrase_is_empty(&self) -> bool {
+        matches!(self, Body::Phrase { phrase, .. } if phrase.is_empty())
+    }
+
     fn blank(kind: NewKind) -> Body {
         match kind {
             NewKind::Login => Body::Login {
@@ -435,6 +443,9 @@ pub(crate) struct LoginForm {
     maker: Maker,
     /// Whether the user changed anything that is not saved yet.
     changed: bool,
+    /// Whether a typed phrase was lost in a failed save. The form then does not save
+    /// until it is typed again, or the user picks the saved one.
+    retype_phrase: bool,
     /// The fixed line for the last problem.
     pub(crate) error: Option<&'static str>,
 }
@@ -468,6 +479,7 @@ impl LoginForm {
             body: Body::blank(kind),
             maker: Maker::new(settings),
             changed: false,
+            retype_phrase: false,
             error: None,
         }
     }
@@ -485,6 +497,7 @@ impl LoginForm {
             body: Body::from_data(item.data())?,
             maker: Maker::new(settings),
             changed: false,
+            retype_phrase: false,
             error: None,
         })
     }
@@ -495,12 +508,14 @@ impl LoginForm {
     /// quietly.
     pub(crate) fn from_input(
         id: Option<ItemId>,
-        input: &ItemInput,
+        returned: &Returned,
         settings: Option<&Settings>,
         error: &'static str,
     ) -> Option<LoginForm> {
+        let input = &returned.input;
         Some(LoginForm {
             id,
+            retype_phrase: returned.phrase_dropped,
             category: input.category,
             favourite: input.favourite,
             fields: FieldEditor::from_fields(&input.fields)?,
@@ -515,6 +530,11 @@ impl LoginForm {
     /// The form as a checked [`ItemInput`], in new wiping copies. On a broken rule the
     /// form keeps every value and shows the rule's line, and nothing comes back.
     pub(crate) fn build(&mut self) -> Option<ItemInput> {
+        // An empty phrase means "keep the saved one", which is not what was typed.
+        if self.retype_phrase && self.body.phrase_is_empty() {
+            self.error = Some(messages::PHRASE_RETYPE);
+            return None;
+        }
         // The field editor shows its own line for a broken rule.
         let fields = self.fields.build().ok()?;
         let input = ItemInput {
@@ -617,7 +637,13 @@ impl LoginForm {
                 touched |= io
                     .secret_area(ui, "phrase-text", PHRASE_LABEL, phrase, &mut refused)
                     .changed;
-                if editing {
+                if self.retype_phrase && phrase.is_empty() {
+                    ui.label(messages::PHRASE_RETYPE);
+                    if editing && ui.button(KEEP_PHRASE_LABEL).clicked() {
+                        self.retype_phrase = false;
+                        touched = true;
+                    }
+                } else if editing {
                     ui.label(messages::PHRASE_KEPT);
                 }
                 touched |= notes_area(ui, io, notes, &mut refused);
@@ -1046,12 +1072,20 @@ mod tests {
         }
     }
 
+    fn returned(input: ItemInput, phrase_dropped: bool) -> Returned {
+        Returned {
+            input,
+            phrase_dropped,
+        }
+    }
+
     #[test]
     fn from_input_restores_every_kind_with_its_error() {
         for kind in [NewKind::Login, NewKind::CryptoAddress, NewKind::SecureNote] {
             let mut form = filled(kind);
             let input = form.build().expect("valid");
-            let back = LoginForm::from_input(None, &input, None, "Add a title.").expect("fits");
+            let back = LoginForm::from_input(None, &returned(input, false), None, "Add a title.")
+                .expect("fits");
             assert_eq!(back.title.as_str(), "Example Title");
             assert_eq!(back.error, Some("Add a title."));
             assert_eq!(back.secret_char_count(), form.secret_char_count());
@@ -1059,7 +1093,11 @@ mod tests {
         }
         // The phrase never comes back out of the core; its notes do.
         let input = filled(NewKind::RecoveryPhrase).build().expect("valid");
-        let back = LoginForm::from_input(None, &input, None, "x").expect("fits");
+        let id = Some(ItemId::random().unwrap());
+        let mut back = LoginForm::from_input(id, &returned(input, true), None, "x").expect("fits");
+        // An empty box would mean "keep the saved phrase", so it does not save.
+        assert!(back.build().is_none());
+        assert_eq!(back.error, Some(messages::PHRASE_RETYPE));
         let Body::Phrase { phrase, notes } = &back.body else {
             panic!("the kind is kept");
         };

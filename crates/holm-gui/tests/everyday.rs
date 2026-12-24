@@ -11,10 +11,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{
-    FakeClipboard, OTHER_PASSWORD, PASSWORD, TestClock, harness, make_vault, run_until,
-    test_app_with_clipboard, vault_path,
+    FakeClipboard, FakeWindow, OTHER_PASSWORD, PASSWORD, TestClock, harness, harness_with_window,
+    make_vault, run_until, test_app, test_app_with_clipboard, vault_path,
 };
-use eframe::egui::{Event, Key, Modifiers, Shape, accesskit::Role};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Shape, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use holm_core::clock::SystemClock;
@@ -26,6 +26,7 @@ use holm_core::text::{GatedSecret, SecretText, Text};
 use holm_crypto::MasterPassword;
 use holm_gui::app::{HolmApp, ScreenKind};
 use holm_gui::messages;
+use holm_gui::worker::{self, Job, WorkDone};
 use holm_platform::fs_store::FsStore;
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -734,4 +735,111 @@ fn a_failed_save_never_loses_the_way_in() {
     assert!(shows(&harness, messages::PASSWORD_CHANGE_FAILED));
     let_saves_fail(dir.path(), false);
     assert!(session(dir.path(), PASSWORD).is_ok(), "the old one works");
+}
+
+#[test]
+fn a_retry_never_touches_an_open_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut harness, _clock, _fake) = open(dir.path());
+    click(&mut harness, LOGIN);
+    let_saves_fail(dir.path(), true);
+    click(&mut harness, "Move to Trash");
+    change_title(&mut harness, NOTE);
+    click(&mut harness, "Try again");
+    assert!(shows(&harness, "Edit secure note"), "still failing");
+    let_saves_fail(dir.path(), false);
+    click(&mut harness, "Try again");
+    assert!(shows(&harness, "Edit secure note"), "and once it works");
+    click(&mut harness, "Save");
+    assert!(on_disk(dir.path(), "Example Note!").is_some());
+}
+
+#[test]
+fn a_click_in_the_same_frame_never_replaces_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut harness, _clock, _fake) = open(dir.path());
+    change_title(&mut harness, LOGIN);
+    // The click ends in the very frame that reads the shortcut.
+    let at = harness.get_by_label(WALLET).rect().center();
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let events = &mut harness.input_mut().events;
+    events.extend([Event::PointerMoved(at), button(true)]);
+    harness.step();
+    let save = Event::Key {
+        key: Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    let events = &mut harness.input_mut().events;
+    events.extend([save, button(false)]);
+    harness.step();
+    settle(&mut harness);
+    assert!(on_disk(dir.path(), "Example Mail!").is_some());
+}
+
+/// Fills in the master password page and starts the change.
+fn start_password_change(harness: &mut App) {
+    common::open_settings(harness);
+    click(harness, "Change master password\u{2026}");
+    type_into(harness, "Current master password", PASSWORD);
+    type_into(harness, "New master password", OTHER_PASSWORD);
+    type_into(harness, "New master password again", OTHER_PASSWORD);
+    harness
+        .get_by_role_and_label(Role::Button, "Change master password")
+        .click();
+    harness.step();
+}
+
+#[test]
+fn a_lock_as_the_password_changes_still_says_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let (app, _clock) = test_app(dir.path());
+    let window = FakeWindow::default();
+    let mut harness = harness_with_window(app, window.clone());
+    harness.run();
+    type_into(&mut harness, "Master password", PASSWORD);
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    start_password_change(&mut harness);
+    window.set_minimised(true);
+    let locked = |app: &HolmApp| app.screen_kind() == ScreenKind::Unlock;
+    run_until(&mut harness, locked, WAIT);
+    harness.run();
+    assert!(in_nodes(&harness, messages::PASSWORD_CHANGED));
+    assert!(session(dir.path(), OTHER_PASSWORD).is_ok());
+}
+
+/// The real worker, but a master password change never answers.
+fn password_change_goes_missing(
+    session: Session<FsStore>,
+    job: Job,
+    wake: Box<dyn Fn() + Send>,
+) -> std::sync::mpsc::Receiver<WorkDone> {
+    if matches!(job, Job::ChangePassword { .. }) {
+        return std::sync::mpsc::channel().1;
+    }
+    worker::spawn(session, job, wake)
+}
+
+#[test]
+fn a_lost_password_change_says_to_keep_both() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let (app, _clock) = test_app(dir.path());
+    let mut harness = harness(app.with_spawner(password_change_goes_missing));
+    harness.run();
+    type_into(&mut harness, "Master password", PASSWORD);
+    harness.key_press(Key::Enter);
+    settle(&mut harness);
+    start_password_change(&mut harness);
+    harness.run();
+    assert!(shows(&harness, messages::WORKER_LOST_PASSWORD));
 }

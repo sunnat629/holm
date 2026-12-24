@@ -20,7 +20,7 @@ use holm_core::category::{Category, CategoryId};
 use holm_core::envelope::VaultError;
 use holm_core::error::CoreError;
 use holm_core::fields::{CalendarDate, from_unix_secs};
-use holm_core::item::{ItemId, ItemInput, ItemType, Timestamp};
+use holm_core::item::{ItemId, ItemType, Timestamp};
 use holm_core::search::{CategoryFilter, ItemSummary, Query, View};
 use holm_core::session::Session;
 use holm_core::settings::Settings;
@@ -42,7 +42,7 @@ use crate::fonts::display;
 use crate::messages;
 use crate::rows::{ItemRow, build_rows};
 use crate::widgets::avatar::{avatar, avatar_colour, avatar_letter, chip_dot};
-use crate::worker::{Job, JobKind, TransferResult};
+use crate::worker::{Job, JobKind, Returned, TransferResult, waits_in_memory};
 use holm_platform::transfer::TransferError;
 
 /// Width of the menu on the left, in points.
@@ -225,6 +225,10 @@ pub(crate) struct VaultView {
     clock: Duration,
     /// Whether the next frame puts the cursor in the search box.
     focus_search: bool,
+    /// Whether a master password change may not be on disk yet.
+    password_unsure: bool,
+    /// How a master password change went, until the user has gone on after it.
+    password_news: Option<&'static str>,
     /// The step that cannot be undone, while its dialog is open.
     confirm: Option<Confirm>,
     /// The item just moved to Trash, while Undo is offered.
@@ -312,6 +316,8 @@ impl VaultView {
             lock_now: false,
             clock: Duration::ZERO,
             focus_search: false,
+            password_unsure: false,
+            password_news: None,
             confirm: None,
             undo: None,
             section: Section::All,
@@ -418,6 +424,7 @@ impl VaultView {
     /// then stays open and says which.
     pub(crate) fn save_form_then_lock(&mut self) -> Option<Job> {
         self.lock_dialog = false;
+        self.leaving = None;
         self.save_form(Some(Go::Lock))
     }
 
@@ -475,7 +482,7 @@ impl VaultView {
         kind: JobKind,
         result: &Result<(), CoreError>,
         added: Option<ItemId>,
-        returned: Option<ItemInput>,
+        returned: Option<Returned>,
         session: &Session<FsStore>,
     ) {
         if kind == JobKind::RevealPhrase {
@@ -504,18 +511,16 @@ impl VaultView {
         let settings = session.settings().ok();
         if let Err(e) = result
             && kind.is_small_change()
-            && change_waits_in_memory(e, session.is_dirty())
+            && kind != JobKind::ChangePassword
+            && waits_in_memory(e, session.is_dirty())
         {
             // As good as done, but only in memory: say so, with the retry button.
-            self.save_error = Some(match kind {
-                JobKind::ChangePassword => messages::change_password_error(e),
-                _ => messages::save_error(e),
-            });
+            self.save_error = Some(messages::save_error(e));
             self.save_failed = true;
         }
         let applied = match result {
             Ok(()) => true,
-            Err(e) => change_waits_in_memory(e, session.is_dirty()),
+            Err(e) => waits_in_memory(e, session.is_dirty()),
         };
         match (kind, result) {
             (JobKind::Add | JobKind::Update, Ok(())) => {
@@ -530,6 +535,16 @@ impl VaultView {
                 if let Some(go) = next {
                     self.perform(go, Some(session), self.clock);
                 }
+            }
+            // An open form stays open: its typed changes are not part of these jobs.
+            (JobKind::Trash | JobKind::Restore | JobKind::Delete, _)
+                if applied && matches!(self.mode, DetailMode::Edit(_)) =>
+            {
+                self.status = Some(match kind {
+                    JobKind::Trash => messages::MOVED_TO_TRASH,
+                    JobKind::Restore => messages::RESTORED,
+                    _ => messages::DELETED_FOREVER,
+                });
             }
             (JobKind::Trash, _) if applied => {
                 self.undo = self.selected.take();
@@ -569,6 +584,16 @@ impl VaultView {
                 }
             }
             (JobKind::ChangePassword, result) => {
+                self.password_news = Some(match result {
+                    Ok(()) => messages::PASSWORD_CHANGED,
+                    // A reason such as a mistyped password means nothing on the next screen.
+                    Err(_) => messages::PASSWORD_CHANGE_FAILED,
+                });
+                if let Err(CoreError::PasswordChangeUncertain(_)) = result {
+                    // The new keys are in the open vault; the banner's retry saves them.
+                    self.password_unsure = true;
+                    self.save_failed = true;
+                }
                 if let DetailMode::Password(page) = &mut self.mode {
                     page.on_done(result);
                 }
@@ -578,19 +603,19 @@ impl VaultView {
                 self.save_error = None;
             }
             // Nothing was changed, so the typed values go back into the form.
-            (JobKind::Add | JobKind::Update, Err(CoreError::Vault(VaultError::TooLargeToSave))) => {
+            (JobKind::Add | JobKind::Update, Err(e)) if !applied => {
+                let error = messages::form_error(e);
                 let id = match kind {
                     JobKind::Update => self.selected,
                     _ => None,
                 };
                 self.selected = id;
-                let form = returned.and_then(|input| {
-                    LoginForm::from_input(id, &input, settings, messages::TOO_LARGE_TO_SAVE)
-                });
+                let form =
+                    returned.and_then(|input| LoginForm::from_input(id, &input, settings, error));
                 self.mode = match (form, id) {
                     (Some(form), _) => DetailMode::Edit(Box::new(form)),
                     (None, id) => {
-                        self.status = Some(messages::TOO_LARGE_TO_SAVE);
+                        self.status = Some(error);
                         match id {
                             Some(_) => DetailMode::View,
                             None => DetailMode::Empty,
@@ -601,11 +626,14 @@ impl VaultView {
             (JobKind::Add | JobKind::Update | JobKind::Save, Err(e)) => {
                 self.save_error = Some(messages::save_error(e));
                 self.save_failed = true;
-                if kind == JobKind::Add {
-                    self.selected = None;
-                    self.mode = DetailMode::Empty;
-                } else if self.selected.is_some() {
-                    self.mode = DetailMode::View;
+                match kind {
+                    JobKind::Add => {
+                        self.selected = None;
+                        self.mode = DetailMode::Empty;
+                    }
+                    JobKind::Update if self.selected.is_some() => self.mode = DetailMode::View,
+                    // A retry changes nothing on screen: an open form stays open.
+                    _ => {}
                 }
             }
             (
@@ -622,6 +650,37 @@ impl VaultView {
         }
     }
 
+    /// Follows a master password change that may not be on disk. Called after every job.
+    /// Until a save works, the banner says to keep both passwords, whatever failed last.
+    pub(crate) fn settle_password(&mut self, session: &Session<FsStore>) {
+        if !self.password_unsure {
+            return;
+        }
+        if session.is_dirty() {
+            if self.save_failed {
+                self.save_error = Some(messages::PASSWORD_CHANGE_UNCERTAIN);
+            }
+            return;
+        }
+        self.password_unsure = false;
+        self.password_news = Some(messages::PASSWORD_CHANGED);
+        if let DetailMode::Password(page) = &mut self.mode {
+            page.on_done(&Ok(()));
+        } else {
+            self.status = Some(messages::PASSWORD_CHANGED);
+        }
+    }
+
+    /// What the unlock screen must say about a master password change, when the vault
+    /// locks before the user could read it here, or before it is known to be saved.
+    pub(crate) fn password_note(&self) -> Option<&'static str> {
+        if self.password_unsure {
+            Some(messages::PASSWORD_UNSURE_LOCKED)
+        } else {
+            self.password_news
+        }
+    }
+
     /// Draws the panels and returns what the user asked for. `idle_left` is the time
     /// until the idle lock when it is close enough to warn about.
     pub(crate) fn show(
@@ -633,6 +692,19 @@ impl VaultView {
         throttle: &ThrottleStatus,
         io: &mut FieldIo<'_>,
     ) -> Option<VaultAction> {
+        // Read, once the user does something after it. A frame alone proves nothing: the
+        // vault may lock right after the first one.
+        if ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerButton { pressed: true, .. }
+                        | egui::Event::Key { pressed: true, .. }
+                )
+            })
+        }) {
+            self.password_news = None;
+        }
         let today = self.today;
         let (stamp, offset) = (self.now, self.utc_offset_secs);
         if self.search.as_str() != self.searched.as_str()
@@ -794,7 +866,12 @@ impl VaultView {
             .inner;
         // Clicks are taken before the dialogs, which only a later frame shows. The dialogs
         // cover the panels, so a frame never has both.
-        if let Some(go) = detail_go.or(go) {
+        // A save already took the form's values with it, so nothing may replace it: the
+        // other click of the same frame is dropped.
+        let saving = action.is_some() || detail.is_some();
+        if let Some(go) = detail_go.or(go)
+            && !saving
+        {
             action = self.go(go, session, now);
         }
         if self.lock_dialog {
@@ -815,7 +892,7 @@ impl VaultView {
             .as_ref()
             .and_then(|t| t.dialog_due(ui.ctx().cumulative_frame_nr()))
             .map(VaultAction::ChooseFile);
-        action.or(prompt_job).or(dialog).or(detail)
+        action.or(detail).or(prompt_job).or(dialog)
     }
 
     /// Takes the file dialog's answer (`None` when cancelled).
@@ -1520,22 +1597,6 @@ fn side_frame(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::side_top_panel(ui.style()).fill(crate::theme::side_fill(ui))
 }
 
-/// Whether a change that failed to save is still in the open vault, waiting for a retry.
-/// The core takes a change back only when the vault has no room for it, and refuses a
-/// wrong one before it changes anything.
-fn change_waits_in_memory(e: &CoreError, dirty: bool) -> bool {
-    dirty
-        && match e {
-            CoreError::PasswordChangeUncertain(_) => true,
-            CoreError::Vault(VaultError::TooLargeToSave) => false,
-            CoreError::Store(_)
-            | CoreError::Vault(_)
-            | CoreError::Body(_)
-            | CoreError::MigrationFailed => true,
-            _ => false,
-        }
-}
-
 /// The rows for `found`, with badges counted from `today`. Without a UTC day the rows
 /// carry no badge, as the session's expiring filter then matches nothing either.
 fn rows_for(
@@ -1632,8 +1693,8 @@ mod tests {
         )
     }
 
-    fn typed() -> ItemInput {
-        ItemInput {
+    fn typed() -> Returned {
+        let input = holm_core::item::ItemInput {
             fields: Vec::new(),
             title: Text::new("Example Mail".to_owned()),
             category: None,
@@ -1644,6 +1705,10 @@ mod tests {
                 urls: Vec::new(),
                 notes: SecretText::new(String::new()),
             },
+        };
+        Returned {
+            input,
+            phrase_dropped: false,
         }
     }
 
@@ -1679,5 +1744,63 @@ mod tests {
         assert_eq!(form.id, Some(id));
         assert_eq!(form.error, Some(messages::TOO_LARGE_TO_SAVE));
         assert_eq!(view.secret_char_count(), "EXAMPLE-new-pass".chars().count());
+    }
+
+    fn write_failed() -> Result<(), CoreError> {
+        Err(CoreError::Store(holm_core::store::StoreError::Io(
+            std::io::ErrorKind::StorageFull,
+        )))
+    }
+
+    #[test]
+    fn a_full_vault_gives_the_new_item_back() {
+        let session = locked_session();
+        let mut view = VaultView::new();
+        let full = Err(CoreError::TooManyItems);
+        view.on_done(JobKind::Add, &full, None, Some(typed()), &session);
+        let DetailMode::Edit(form) = &view.mode else {
+            panic!("the form is open");
+        };
+        assert_eq!(form.error, Some(messages::VAULT_FULL));
+        assert_eq!(view.secret_char_count(), "EXAMPLE-new-pass".chars().count());
+    }
+
+    #[test]
+    fn other_jobs_leave_an_open_form_alone() {
+        let session = locked_session();
+        for (kind, result) in [
+            (JobKind::Save, write_failed()),
+            (JobKind::Save, Ok(())),
+            (JobKind::Trash, Ok(())),
+            (JobKind::Restore, Ok(())),
+            (JobKind::Delete, Ok(())),
+        ] {
+            let mut view = VaultView::new();
+            view.on_done(JobKind::Add, &too_large(), None, Some(typed()), &session);
+            view.on_done(kind, &result, None, None, &session);
+            assert!(matches!(view.mode, DetailMode::Edit(_)), "{kind:?}");
+            assert_eq!(view.secret_char_count(), "EXAMPLE-new-pass".chars().count());
+        }
+    }
+
+    #[test]
+    fn password_news_reaches_the_unlock_screen() {
+        let session = locked_session();
+        let mut view = VaultView::new();
+        assert_eq!(view.password_note(), None);
+        view.on_done(JobKind::ChangePassword, &Ok(()), None, None, &session);
+        view.settle_password(&session);
+        assert_eq!(view.password_note(), Some(messages::PASSWORD_CHANGED));
+
+        // Not known to be on disk: that is what the unlock screen says. A later save
+        // that works settles it.
+        let unsure = Err(CoreError::PasswordChangeUncertain(
+            holm_core::store::StoreError::Io(std::io::ErrorKind::Other),
+        ));
+        view.on_done(JobKind::ChangePassword, &unsure, None, None, &session);
+        assert_eq!(view.password_note(), Some(messages::PASSWORD_UNSURE_LOCKED));
+        view.settle_password(&session);
+        assert!(!view.password_unsure, "nothing waits to be saved");
+        assert_eq!(view.password_note(), Some(messages::PASSWORD_CHANGED));
     }
 }

@@ -57,7 +57,7 @@ pub const DIR_ERROR: &str = "Holm couldn't use the folder for its vault. Check t
 /// Another Holm holds the vault folder's lock.
 pub const ALREADY_OPEN: &str = "Holm is already open. Close the other window first.";
 /// The worker thread ended without an answer (it panicked).
-pub const WORKER_LOST: &str = "Something went wrong while Holm was working. The vault file was not changed. Quit Holm and open it again.";
+pub const WORKER_LOST: &str = "Something went wrong while Holm was working. Quit Holm and open it again, then check that your last change is there.";
 
 /// The two password fields differ (shown on submit only).
 pub const PASSWORDS_DIFFER: &str = "The two passwords don't match.";
@@ -280,6 +280,19 @@ pub const MAKER_TOO_EASY: &str =
 /// No password could be made for another reason.
 pub const MAKER_FAILED: &str =
     "Holm couldn't make a password with these choices. Change them and try again.";
+/// The new phrase of a failed save must be typed again.
+pub const PHRASE_RETYPE: &str =
+    "Type the new phrase again. Holm did not keep it after the failed save.";
+/// The worker was lost during a master password change.
+pub const WORKER_LOST_PASSWORD: &str = "Something went wrong while Holm changed the master password. Keep both passwords. Quit Holm and open it again to see which one works.";
+/// On the unlock screen after a change that may or may not be on disk.
+pub const PASSWORD_UNSURE_LOCKED: &str = "Holm couldn't confirm that the new master password was saved. Keep both passwords. One of them opens the vault.";
+/// No more items fit.
+pub const VAULT_FULL: &str =
+    "The vault holds the most items it can. Delete some items you no longer need, then save again.";
+/// A save was refused for another reason.
+pub const FORM_NOT_SAVED: &str =
+    "Holm couldn't save this. Your changes are still here in the form.";
 /// Under the empty phrase box while an item is edited.
 pub const PHRASE_KEPT: &str =
     "Leave this empty to keep the saved phrase. Type a new one to replace it.";
@@ -360,7 +373,7 @@ const LABELS: [&str; 11] = [
 
 /// Every constant above, for the plain-text test.
 #[cfg(test)]
-const ALL: [&str; 110] = [
+const ALL: [&str; 115] = [
     PATH_NOT_ABSOLUTE,
     WRONG_PASSWORD,
     NOT_ENOUGH_MEMORY,
@@ -471,6 +484,11 @@ const ALL: [&str; 110] = [
     IMPORT_HINT,
     EXPORT_HINT,
     VAULT_IS_EMPTY,
+    PHRASE_RETYPE,
+    WORKER_LOST_PASSWORD,
+    PASSWORD_UNSURE_LOCKED,
+    VAULT_FULL,
+    FORM_NOT_SAVED,
 ];
 
 /// Why the vault locked.
@@ -562,6 +580,19 @@ pub fn save_error(e: &CoreError) -> &'static str {
         CoreError::GenerationExhausted(_) => ITEM_EDIT_LIMIT,
         CoreError::MigrationFailed => MIGRATION_FAILED,
         _ => NOT_SAVED,
+    }
+}
+
+/// The line in a form whose save was refused. Nothing was changed.
+#[must_use]
+pub fn form_error(e: &CoreError) -> &'static str {
+    match e {
+        CoreError::Vault(VaultError::TooLargeToSave) => TOO_LARGE_TO_SAVE,
+        CoreError::TooManyItems => VAULT_FULL,
+        CoreError::Field(e) => field_error(e),
+        CoreError::DamagedItem(_) => ITEM_DAMAGED,
+        CoreError::GenerationExhausted(_) => ITEM_EDIT_LIMIT,
+        _ => FORM_NOT_SAVED,
     }
 }
 

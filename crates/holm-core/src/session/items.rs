@@ -331,6 +331,30 @@ impl<S: VaultStore> Session<S> {
     /// [`CoreError::UnknownCategory`], [`CoreError::GenerationExhausted`],
     /// [`CoreError::DamagedItem`], or the errors of a save.
     pub fn update_item(&mut self, id: ItemId, input: ItemInput) -> Result<(), CoreError> {
+        self.replace_item(id, input, true)
+    }
+
+    /// Like [`Session::update_item`], but `input.fields` replaces the item's custom
+    /// fields too. One change and one save: it is kept whole, or undone whole.
+    ///
+    /// # Errors
+    /// As [`Session::update_item`].
+    pub fn update_item_and_fields(
+        &mut self,
+        id: ItemId,
+        input: ItemInput,
+    ) -> Result<(), CoreError> {
+        self.replace_item(id, input, false)
+    }
+
+    /// The body of both updates. `keep_fields` keeps the stored custom fields and ignores
+    /// `input.fields`.
+    fn replace_item(
+        &mut self,
+        id: ItemId,
+        input: ItemInput,
+        keep_fields: bool,
+    ) -> Result<(), CoreError> {
         self.unlocked()?;
         input.validate_for_update()?;
         let now = self.now_unix();
@@ -345,21 +369,26 @@ impl<S: VaultStore> Session<S> {
         }
         check_category(state, &input)?;
         let generation = next_generation(state, pos)?;
-        let keep = matches!(
+        let keep_phrase = matches!(
             &input.data,
             ItemData::RecoveryPhrase { phrase, .. } if phrase.is_empty()
         );
         let created = old_entry.created;
-        // The item keeps its custom fields: an edit form that does not show them must
-        // not delete them. `input.fields` is ignored here. Open the old record only if
-        // it has something to keep.
-        let mut old = if keep || !old_entry.fields.is_empty() {
+        // An edit form that does not show the custom fields must not delete them. Open
+        // the old record only if it has something to keep.
+        let new_fields = if keep_fields {
+            Vec::new()
+        } else {
+            input.fields
+        };
+        let keep_fields = keep_fields && !old_entry.fields.is_empty();
+        let mut old = if keep_phrase || keep_fields {
             Some(open_at(state, pos)?)
         } else {
             None
         };
         let mut new = Item {
-            fields: Vec::new(),
+            fields: new_fields,
             id,
             title: input.title,
             category: input.category,
@@ -370,10 +399,12 @@ impl<S: VaultStore> Session<S> {
             data: input.data,
         };
         if let Some(old) = old.as_mut() {
-            if keep {
+            if keep_phrase {
                 swap_phrases(&mut new, old);
             }
-            core::mem::swap(&mut new.fields, &mut old.fields);
+            if keep_fields {
+                core::mem::swap(&mut new.fields, &mut old.fields);
+            }
         }
         drop(old);
         let (entry, sealed) = seal_item(state, new, generation)?;

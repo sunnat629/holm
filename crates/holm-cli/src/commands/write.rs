@@ -240,8 +240,7 @@ pub fn edit(
 /// The body of [`edit`] on an open session, for `holm shell` too.
 ///
 /// A field prompt runs before any stored secret is copied. Cancelling it saves
-/// nothing. `update_item` ignores custom fields, so a field change goes through
-/// [`Session::set_custom_fields`] after the other edits.
+/// nothing. A change of the item and its custom fields is one change and one save.
 pub(crate) fn edit_in(
     session: &mut Session<FsStore>,
     mut args: EditArgs,
@@ -268,21 +267,26 @@ pub(crate) fn edit_in(
     let (new_password, new_notes) = prompt_builtin(item_type, &args, session, term)?;
     let fields = prepare_fields(session, id, &mut args, term)?;
     if item_changes(&args) {
-        let input = {
+        let mut input = {
             let item = session.open_item(id).map_err(|_| CliError::NotFound)?;
             updated_input(&item, &mut args, category, new_password, new_notes)
         };
-        session
-            .update_item(id, input)
-            .map_err(|e| write_error(&e))?;
+        match fields {
+            Some(fields) => {
+                input.fields = fields;
+                session.update_item_and_fields(id, input)
+            }
+            None => session.update_item(id, input),
+        }
+        .map_err(|e| write_error(&e))?;
     } else {
         drop(new_password);
         drop(new_notes);
-    }
-    if let Some(fields) = fields {
-        session
-            .set_custom_fields(id, fields)
-            .map_err(|e| write_error(&e))?;
+        if let Some(fields) = fields {
+            session
+                .set_custom_fields(id, fields)
+                .map_err(|e| write_error(&e))?;
+        }
     }
     writeln!(out, "Updated {}.", short(id))?;
     Ok(())

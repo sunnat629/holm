@@ -572,6 +572,47 @@ fn set_fields_bumps_updated_and_undoes() {
 }
 
 #[test]
+fn update_with_fields_is_one_change() {
+    // Replaced together, and an empty list clears them.
+    let (mut s, _) = created();
+    let id = s.add_item(note("n", "b")).unwrap();
+    let mut input = note("m", "c");
+    input.fields = vec![plain_field("one")];
+    s.update_item_and_fields(id, input).unwrap();
+    let item = s.item(id).unwrap();
+    assert_eq!(item.title(), "m");
+    assert_eq!(item.fields().len(), 1);
+    s.update_item_and_fields(id, note("m", "c")).unwrap();
+    assert!(s.item(id).unwrap().fields().is_empty());
+
+    // A failed write keeps the whole change in memory, for the retry.
+    s.store.fail_next_write = Some(StoreError::Io(ErrorKind::StorageFull));
+    let mut input = note("k", "c");
+    input.fields = vec![plain_field("two")];
+    assert!(matches!(
+        s.update_item_and_fields(id, input),
+        Err(CoreError::Store(_))
+    ));
+    assert!(s.is_dirty());
+    let item = s.item(id).unwrap();
+    assert_eq!((item.title(), item.fields().len()), ("k", 1));
+
+    // No room for the fields: the title goes back too.
+    let (mut s, _) = created();
+    let (_, ids) = fill_to_the_brim(&mut s);
+    let id = ids[0];
+    let title = s.item(id).unwrap().title().to_owned();
+    let mut input = big_login("other");
+    input.fields = max_multiline_fields();
+    assert_eq!(
+        s.update_item_and_fields(id, input),
+        Err(CoreError::Vault(VaultError::TooLargeToSave))
+    );
+    assert_eq!(s.item(id).unwrap().title(), title);
+    assert!(!s.is_dirty());
+}
+
+#[test]
 fn set_fields_refuses_trash() {
     let (mut s, _) = created();
     let id = s.add_item(note("n", "b")).unwrap();

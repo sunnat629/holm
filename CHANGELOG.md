@@ -33,6 +33,11 @@ All notable changes are listed here. The format follows
 
 - The workspace builds on Windows and Linux again. `holm-gui` failed to compile there,
   because its message table used a module that was built on macOS only.
+- A change of an item and its custom fields is one save. Before, a disk error could keep the
+  item and lose the fields.
+- An open form with typed changes survives a failed retry, Empty Trash and a refused save.
+- The result of a master password change is never lost: when the vault locks at that moment,
+  the unlock screen says how it went.
 
 ## [0.5.0] - 2026-11-07
 
