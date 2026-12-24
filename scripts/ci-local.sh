@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Runs the gates from .github/workflows/ci.yml plus local-only gates (the libsodium
-# oracle in oracle/), in order. Stops at the first failure.
+# Holm's CI. It needs no GitHub Actions. Runs every gate in order and stops at the first
+# failure. The output is also kept in target/ci/<commit>.log.
+#
+# On Linux it covers all three systems: the tests run on Linux and, through Wine, on
+# Windows, and the Mac code is compiled and linted. scripts/ci-setup-linux.sh installs the
+# tools. Only a Mac can check the app bundle and the timing budgets; Linux says so and skips
+# those two. On a Mac it checks the Mac only.
 #
 # Self-test of the environment guard (expect "PREFLIGHT OK" and a NOTE naming the variable,
 # and no effect on the gates, because the variable is unset before cargo runs):
@@ -68,6 +73,18 @@ need deny 0.20.2 "cargo install --locked cargo-deny --version 0.20.2"
 need audit 0.22.2 "cargo install --locked cargo-audit --version 0.22.2"
 need vet 0.10.2 "cargo install --locked cargo-vet --version 0.10.2"
 
+on_linux=0
+[ "$(uname -s)" = "Linux" ] && on_linux=1
+if [ "$on_linux" = 1 ]; then
+  for tool in wine x86_64-w64-mingw32-gcc dbus-run-session shasum; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "MISSING $tool. Install: scripts/ci-setup-linux.sh" >&2; exit 2; }
+  done
+  for target in aarch64-apple-darwin x86_64-pc-windows-gnu x86_64-pc-windows-msvc; do
+    [ -d "$(rustc --print sysroot)/lib/rustlib/$target/lib" ] ||
+      { echo "MISSING Rust target $target. Install: scripts/ci-setup-linux.sh" >&2; exit 2; }
+  done
+fi
+
 # "--preflight" stops here: environment, config files and versions are checked, no gate runs.
 # It prints PREFLIGHT OK, never ALL GATES PASSED, so it cannot be mistaken for a pass.
 if [ "${1:-}" = "--preflight" ]; then
@@ -82,18 +99,22 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
+mkdir -p target/ci
+exec > >(tee "target/ci/$(git rev-parse --short HEAD).log") 2>&1
+echo "NOTE  $(git rev-parse HEAD) on $(uname -sm)"
+
 gate() { # name, command...
-  local name="$1"; shift
+  local name="$1" start="$SECONDS"; shift
   echo "RUN   $name"
   if "$@"; then
-    echo "PASS  $name"
+    echo "PASS  $name ($((SECONDS - start)) s)"
   else
     echo "FAIL  $name" >&2
     exit 1
   fi
 }
 
-# Platform alone permits its reviewed AppKit module to opt into unsafe code.
+# Platform alone permits its reviewed operating-system modules to opt into unsafe code.
 # Every other Rust lint must match the workspace table.
 lint_drift_gate() {
   python3 - <<'PYTHON'
@@ -117,7 +138,8 @@ print("lint drift OK")
 PYTHON
 }
 # Structural checks the lint table cannot make: both binaries install the zeroing
-# allocator, and unsafe code is allowed in exactly two platform files.
+# allocator, and unsafe code is allowed in exactly four platform files: one per operating
+# system (window.rs is macOS) and the allocator.
 alloc_unsafe_gate() {
   local f n
   for f in crates/holm-gui/src/main.rs crates/holm-cli/src/main.rs; do
@@ -129,8 +151,10 @@ alloc_unsafe_gate() {
   done
   local found
   found=$(grep -rlzE 'allow\(\s*unsafe_code' crates fuzz --include='*.rs' | sort | tr '\n' ' ')
-  if [ "$found" != "crates/holm-platform/src/window.rs crates/holm-platform/src/zeroing_alloc.rs " ]; then
-    echo "allow(unsafe_code) must appear only in window.rs and zeroing_alloc.rs, found: $found" >&2
+  local allowed="crates/holm-platform/src/win32.rs crates/holm-platform/src/window.rs"
+  allowed="$allowed crates/holm-platform/src/window_linux.rs crates/holm-platform/src/zeroing_alloc.rs "
+  if [ "$found" != "$allowed" ]; then
+    echo "allow(unsafe_code) must appear only in $allowed, found: $found" >&2
     return 1
   fi
 }
@@ -151,11 +175,23 @@ wordlist_gate() {
     | shasum -a 256 -c -
 }
 gate wordlist wordlist_gate
-gate bundle-check bash scripts/bundle-macos.sh --check
+if [ "$on_linux" = 1 ]; then
+  echo "SKIP  bundle-check (needs a Mac)"
+  # Three systems and the debug symbols of a GUI stack add up to 40 GB. Line numbers are
+  # enough for a test failure.
+  export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+else
+  gate bundle-check bash scripts/bundle-macos.sh --check
+fi
 gate fmt cargo fmt --all --check
 gate clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 # Without holm-gui, `gui-window` stays off, so this checks the default feature set.
 gate clippy-default cargo clippy -p holm-platform -p holm-cli --locked -- -D warnings
+if [ "$on_linux" = 1 ]; then
+  # No linker is needed to lint, so this works without a Mac or Visual Studio.
+  gate clippy-mac cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+  gate clippy-windows cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+fi
 # holm-core's `fuzzing` feature (seal and open with a raw KEK, no Argon2) only builds with
 # `--cfg fuzzing`, which cargo-fuzz sets by default. A normal build that turns the feature
 # on must stop with holm-core's compile_error!, and this gate proves it does.
@@ -207,25 +243,39 @@ gate dev-unlock-absent dev_unlock_absent_gate
 gate clippy-fuzzing env RUSTFLAGS="--cfg fuzzing" CARGO_TARGET_DIR=target/cfg-fuzzing \
   cargo clippy -p holm-core --features fuzzing --all-targets --locked -- -D warnings
 gate test cargo test --workspace --locked
+if [ "$on_linux" = 1 ]; then
+  gate test-screen-lock dbus-run-session -- cargo test -p holm-platform --features gui-window \
+    --locked --lib screen_lock_signal -- --ignored
+  # The whole suite again as Windows programs. The runner is set here on purpose, after the
+  # variables from outside were cleared.
+  gate test-windows env CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER="$PWD/scripts/lib/wine-runner.sh" \
+    cargo test --workspace --locked --target x86_64-pc-windows-gnu
+fi
 gate deny cargo deny --all-features --locked check
 gate audit cargo audit
 gate vet cargo vet --locked
 # Holm is offline: no HTTP or URL crate may enter the GUI's normal dependency tree.
-# Pinned to the shipped target, so Linux-only crates do not show up (preflight F28).
+# One pass per system Holm runs on, each with its own dependencies.
 no_network_gate() {
-  local tree
-  tree="$(cargo tree -p holm-gui -e normal --target aarch64-apple-darwin --locked --prefix none)" || return 1
-  if grep -E '^(reqwest|ureq|hyper|url) v' <<<"$tree"; then
-    echo "network crate in holm-gui's tree" >&2
-    return 1
-  fi
+  local tree target
+  for target in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
+    tree="$(cargo tree -p holm-gui -e normal --target "$target" --locked --prefix none)" || return 1
+    if grep -E '^(reqwest|ureq|hyper|url) v' <<<"$tree"; then
+      echo "network crate in holm-gui's tree for $target" >&2
+      return 1
+    fi
+  done
 }
 gate no-network no_network_gate
 # Phase B: an old CLI (newest v0.1.* tag, else origin/main) must refuse a v2 vault and leave it unchanged.
 gate compat-old-binary bash scripts/compat-old-binary.sh
 # Timing budgets (unlock KDF within 25% of the recorded baseline, search over 10,000 items,
 # `holm --version` startup). Budgets live in scripts/bench-budgets.env. Release build.
-gate bench bash scripts/bench-gates.sh
+if [ "$on_linux" = 1 ]; then
+  echo "SKIP  bench (the budgets were measured on a Mac)"
+else
+  gate bench bash scripts/bench-gates.sh
+fi
 
 # The oracle is its own workspace (oracle/Cargo.toml), so the root gates above do not
 # cover it. The root cargo-deny ban list does not apply there either: libsodium-sys-stable
@@ -234,14 +284,8 @@ oracle_gate() {
   cargo fmt --manifest-path oracle/Cargo.toml --check &&
     cargo clippy --manifest-path oracle/Cargo.toml --all-targets --locked -- -D warnings &&
     cargo test --manifest-path oracle/Cargo.toml --locked &&
-    cargo audit --file oracle/Cargo.lock \
-      --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0429
+    cargo audit --file oracle/Cargo.lock
 }
-# Those four advisories are for zip 8.6.0 (fixed in 9.0), ignored for the oracle only.
-# zip is a build-dependency of libsodium-sys-stable 1.24.3, the latest release, which
-# requires zip 8.x. Its build script uses zip only for *-windows-msvc targets, where this
-# gate is skipped, and only on an archive it has minisign-verified first. Remove the
-# ignores once libsodium-sys-stable moves to zip 9.
 # The fuzz targets are their own workspace (fuzz/Cargo.toml) and need nightly Rust and
 # cargo-fuzz (libFuzzer), so the root gates do not cover them. A 30 s smoke run per target,
 # and any single allocation over 64 MiB counts as a crash (the decoders must stay bounded);
@@ -278,6 +322,10 @@ case "$(uname -s)" in
   *)
     gate oracle oracle_gate
     gate fuzz fuzz_gate
-    echo "ALL GATES PASSED"
+    if [ "$on_linux" = 1 ]; then
+      echo "ALL GATES PASSED (bundle-check and bench skipped: they need a Mac)"
+    else
+      echo "ALL GATES PASSED"
+    fi
     ;;
 esac

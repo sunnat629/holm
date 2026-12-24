@@ -28,6 +28,8 @@ trap cleanup EXIT
 
 git worktree add --detach "$wt" "$ref" >/dev/null 2>&1
 echo "NOTE  compat: building old CLI from $ref"
+# A new machine has not got the old version's crates yet.
+(cd "$wt" && cargo fetch --locked >/dev/null 2>&1) || echo "NOTE  compat: fetch failed, trying the local cache"
 (cd "$wt" && nice -n 19 cargo build --release -p holm-cli --locked --offline -j2 >/dev/null)
 bin="$wt/target/release/holm"
 [ -x "$bin" ] || { echo "FAIL  compat: old binary missing"; exit 1; }
