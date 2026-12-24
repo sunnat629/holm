@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Holm
+Comment=Offline password vault
+Exec=@BIN@/holm-gui
+Icon=holm
+Terminal=false
+Categories=Utility;Security;
+Keywords=password;vault;
+StartupWMClass=holm-gui

@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The list's expiry badge and the Expiring chip, driven headless through the app.
 //!
 //! "Today" is the UTC day of the shared `TestClock`, which is both the session clock

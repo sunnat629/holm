@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The create and unlock screens, driven headless through the whole app.
 
 mod common;
@@ -350,6 +349,7 @@ fn lock_released_when_app_dropped() {
     assert_eq!(again.screen_kind(), ScreenKind::Create);
 }
 
+#[cfg(unix)]
 #[test]
 fn permission_denied_text() {
     use std::os::unix::fs::PermissionsExt;
@@ -366,6 +366,7 @@ fn permission_denied_text() {
     assert_eq!(harness.query_all_by_role(Role::PasswordInput).count(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn symlink_at_vault_path_shows_unlock() {
     let dir = tempfile::tempdir().unwrap();

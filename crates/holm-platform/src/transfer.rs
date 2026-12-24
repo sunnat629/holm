@@ -180,12 +180,22 @@ mod tests {
     fn typed_path_must_be_absolute() {
         assert_eq!(typed_path("x.csv"), Err(TransferError::NotAbsolute));
         assert_eq!(typed_path(""), Err(TransferError::NotAbsolute));
-        assert_eq!(typed_path("/tmp/x.csv"), Ok(PathBuf::from("/tmp/x.csv")));
+        let full = if cfg!(windows) {
+            "C:\\tmp\\x.csv"
+        } else {
+            "/tmp/x.csv"
+        };
+        assert_eq!(typed_path(full), Ok(PathBuf::from(full)));
     }
 
     #[test]
     fn typed_path_is_not_trimmed() {
-        let p = typed_path("/tmp/x.csv ").unwrap();
+        let full = if cfg!(windows) {
+            "C:\\tmp\\x.csv "
+        } else {
+            "/tmp/x.csv "
+        };
+        let p = typed_path(full).unwrap();
         assert!(p.to_str().unwrap().ends_with("x.csv "));
     }
 

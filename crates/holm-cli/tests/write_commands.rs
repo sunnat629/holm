@@ -699,7 +699,7 @@ fn copy_wait_is_clamped_to_the_shared_range() {
 }
 
 /// A sleep during the one-shot copy wait clears the clipboard on wake: the wait polls
-/// the pending clear, whose wall-clock deadline passed while the Mac slept, so it ends
+/// the pending clear, whose wall-clock deadline passed while the computer slept, so it ends
 /// with no key press and the value is cleared once.
 #[test]
 fn copy_wait_ends_on_wake_after_sleep() {

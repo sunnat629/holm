@@ -6,12 +6,16 @@
 //! server leaves the window out of captures made through the usual APIs, and
 //! `NSWindowSharingReadOnly` (1, the system default) when it is off.
 //!
-//! This is a request to the window server, not a guarantee. Capture through
+//! On Windows the same function sets each window's display affinity to
+//! `WDA_EXCLUDEFROMCAPTURE` (or `WDA_MONITOR` before Windows 10 version 2004), and back.
+//!
+//! This is a request to the system, not a guarantee. Capture through
 //! ScreenCaptureKit on newer macOS releases, a phone pointed at the screen, a hardware
 //! capture card and malware running as the user can all still see the window.
 //!
-//! The call needs AppKit, so it works only on macOS with the `gui-window` feature.
-//! Everywhere else it returns [`CaptureError::Unsupported`]. It needs no `unsafe`:
+//! It works on macOS and Windows, with the `gui-window` feature. Everywhere else it returns
+//! [`CaptureError::Unsupported`]: Linux desktops have no such setting. It needs no `unsafe`
+//! here (the Windows calls are in `win32`):
 //! objc2's AppKit bindings are safe to call when you hold a `MainThreadMarker`, and
 //! this function gets one only on the main thread.
 //!
@@ -25,6 +29,8 @@ pub enum CaptureError {
     Unsupported,
     /// The call was not made on the main thread, where AppKit windows live.
     NotMainThread,
+    /// The system refused the change for at least one window.
+    Refused,
 }
 
 impl std::fmt::Display for CaptureError {
@@ -34,17 +40,21 @@ impl std::fmt::Display for CaptureError {
             CaptureError::NotMainThread => {
                 "hiding the window from captures must run on the main thread"
             }
+            CaptureError::Refused => "the system refused to hide the window from captures",
         })
     }
 }
 
 impl std::error::Error for CaptureError {}
 
-/// Whether [`set_capture_protection`] can work in this build: macOS with the
-/// `gui-window` feature.
+/// Whether [`set_capture_protection`] can work in this build: macOS or
+/// Windows with the `gui-window` feature.
 #[must_use]
 pub const fn is_supported() -> bool {
-    cfg!(all(feature = "gui-window", target_os = "macos"))
+    cfg!(all(
+        feature = "gui-window",
+        any(target_os = "macos", windows)
+    ))
 }
 
 /// Turns capture protection on or off for every window this app has open now.
@@ -54,8 +64,10 @@ pub const fn is_supported() -> bool {
 /// when a window may have appeared. Returns how many windows were checked.
 ///
 /// # Errors
-/// - [`CaptureError::Unsupported`] off macOS, or without the `gui-window` feature.
-/// - [`CaptureError::NotMainThread`] when not called on the main thread.
+/// - [`CaptureError::Unsupported`] on Linux, or without the `gui-window` feature.
+/// - [`CaptureError::NotMainThread`] when not called on the main thread (macOS; on Windows
+///   it covers the calling thread's windows).
+/// - [`CaptureError::Refused`] when Windows refused a window.
 #[cfg(all(feature = "gui-window", target_os = "macos"))]
 pub fn set_capture_protection(enabled: bool) -> Result<usize, CaptureError> {
     use objc2::MainThreadMarker;
@@ -78,11 +90,24 @@ pub fn set_capture_protection(enabled: bool) -> Result<usize, CaptureError> {
     Ok(count)
 }
 
+/// Turns capture protection on or off for every window this thread has open now.
+///
+/// Changes a window only where it differs, so calling this every frame is cheap. Windows
+/// the app opens later are not covered until the next call. Returns how many windows were
+/// checked.
+///
+/// # Errors
+/// [`CaptureError::Refused`] when Windows refused the change for a window.
+#[cfg(all(feature = "gui-window", windows))]
+pub fn set_capture_protection(enabled: bool) -> Result<usize, CaptureError> {
+    crate::win32::hide_windows_from_capture(enabled).ok_or(CaptureError::Refused)
+}
+
 /// Not supported in this build: always [`CaptureError::Unsupported`].
 ///
 /// # Errors
 /// Always [`CaptureError::Unsupported`].
-#[cfg(not(all(feature = "gui-window", target_os = "macos")))]
+#[cfg(not(all(feature = "gui-window", any(target_os = "macos", windows))))]
 pub fn set_capture_protection(_enabled: bool) -> Result<usize, CaptureError> {
     Err(CaptureError::Unsupported)
 }
@@ -91,7 +116,14 @@ pub fn set_capture_protection(_enabled: bool) -> Result<usize, CaptureError> {
 mod tests {
     use super::*;
 
-    #[cfg(not(all(feature = "gui-window", target_os = "macos")))]
+    #[cfg(all(feature = "gui-window", windows))]
+    #[test]
+    fn a_thread_without_windows_has_none_to_hide() {
+        assert!(is_supported());
+        assert_eq!(set_capture_protection(true), Ok(0));
+    }
+
+    #[cfg(not(all(feature = "gui-window", any(target_os = "macos", windows))))]
     #[test]
     fn unsupported_builds_say_so() {
         assert!(!is_supported());

@@ -1,80 +1,92 @@
-# Building Holm on Windows
+# Holm on Windows
 
-## Status: read this first
+Holm's window and the `holm` command both run on Windows 10 and 11. This is new: the tests
+pass, but it has had little use on real Windows PCs. Start with a throwaway test vault, and
+keep a backup of anything real.
 
-Windows is untested and not supported for real secrets. Use a throwaway test vault only.
-
-- **The window does not open on Windows yet.** Every GUI module is built for macOS only
-  (`crates/holm-gui/src/lib.rs`). On Windows, `holm-gui.exe` builds, prints
-  `Holm's window runs on macOS only for now.` and exits with code 1.
-- **The command line cannot ask for a password.** The terminal code (`tty`) is not built
-  on Windows, so every password prompt fails with fixed text (`docs/CRYPTO.md`).
-- **No Windows file protection.** There is no ACL that matches the Unix `0600` mode, no
-  write-through and no folder sync after a save (`docs/CRYPTO.md`, `docs/DECISIONS.md`).
-- **No default vault path.** Outside macOS, Holm has no default vault location, so you
-  must pass `--vault`.
-- **No Windows CI.** Local CI runs on macOS only, and its oracle and fuzz gates are
-  skipped on Windows (`CONTRIBUTING.md`).
-
-So today a Windows build checks one thing: that the workspace compiles and its
-plain-Rust tests pass there. That is still useful, and it is what the steps below do.
+There is no ready-made download yet, so you build it once.
 
 ## What you need
 
-1. **Visual Studio Build Tools 2022**, with the **Desktop development with C++**
-   workload. `libsodium-sys-stable` needs the MSVC compiler and linker.
-2. **rustup** from <https://rustup.rs>. The repo's `rust-toolchain.toml` pins Rust
-   1.99.1 with rustfmt and clippy, and rustup installs it on the first `cargo` command.
-3. **Git**, and **GitHub CLI** (`gh`). The repo is private, so sign in first:
+1. **Visual Studio Build Tools**, from <https://visualstudio.microsoft.com/downloads/>, with
+   **Desktop development with C++** ticked. Rust uses its linker.
+2. **rustup**, from <https://rustup.rs>. It fetches the right Rust version on the first build.
+3. **Git**, from <https://git-scm.com>.
+
+## Build
+
+In PowerShell:
 
 ```powershell
-gh auth login
+git clone https://github.com/sunnat629/holm.git
 ```
 
-## Clone and build
-
 ```powershell
-gh repo clone sunnat629/holm
 cd holm
-git checkout phase-5
-cargo build --release -p holm-gui
-cargo test --workspace
 ```
-
-The program is `target\release\holm-gui.exe`. Start it with a test vault path:
 
 ```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\holm-dev" | Out-Null
-.\target\release\holm-gui.exe --vault "$env:USERPROFILE\holm-dev\holm.vault"
+cargo build --release --locked -p holm-gui -p holm-cli
 ```
 
-The only flag is `--vault <path>`. Today this prints the macOS-only message above and
-exits. That is the expected result, not a failed build.
+You now have two programs in `target\release`:
 
-## Check list (once the window runs on Windows)
+- `holm-gui.exe`, the app. Double-click it.
+- `holm.exe`, the command.
 
-These steps need the Windows port of the GUI. Until then they apply to macOS only.
+You can copy them to any folder. To keep the app at hand, right-click its taskbar button and
+choose to pin it. The programs are not signed, so Windows may warn when you copy them to
+another PC.
 
-1. Create a vault at the `--vault` path.
-2. Add a login, pick a preset (for example Cloudflare), and add a custom field.
-3. Lock and unlock.
-4. Copy a password and check that the clipboard clears itself.
-5. Import a test CSV.
-6. Export, then delete the export file.
+## Try it safely
 
-## If it fails
-
-Send the first 60 lines of the build output and a screenshot:
+This uses a test vault, not your real one:
 
 ```powershell
-cargo build --release -p holm-gui 2>&1 | Select-Object -First 60
+.\target\release\holm-gui.exe --vault "$env:TEMP\holm-test\test.vault"
 ```
 
-Never paste real passwords, a real vault or a real export.
+Then check:
 
-## Dev unlock
+1. Make a vault, add a login, lock and unlock.
+2. Copy a password. It leaves the clipboard after the time in **Settings**, and it is not in
+   the clipboard history (Windows key and V).
+3. Minimise the window, then open it again. It is locked.
+4. Unlock, then lock Windows (Windows key and L) and sign in again. Holm is locked.
+5. Import a small made-up CSV file, export it, then delete the export.
 
-`HOLM_DEV_PASSWORD` with the `dev-unlock` feature works in macOS debug builds only. It
-does nothing on Windows today, because the window does not start. The warning in
-`CONTRIBUTING.md` applies: use it with a throwaway test vault only, never with your real
-master password.
+## Where things are
+
+The vault is `%LOCALAPPDATA%\Holm\holm.vault`. Holm sets the access list on its folder and its
+files so that only you and the Windows system account can open them. Settings live inside the
+vault, and the screenshot switch in a small file next to it. To remove Holm, delete the two
+programs. Delete the `Holm` folder only if you want the vault gone too.
+
+## If something goes wrong
+
+- **The window does not open.** Holm draws with OpenGL. Install the graphics driver from the
+  maker of your PC or graphics card. Over Remote Desktop and in some virtual machines there
+  is no OpenGL; use `holm.exe` there.
+- **`link.exe` not found while building.** The C++ tools from step 1 are missing.
+- **"Another program may be using the file."** A virus scanner or a sync program had the vault
+  open. Wait a moment and save again.
+- **Anything else.** Open an [issue](https://github.com/sunnat629/holm/issues) with the first
+  lines of the error and a screenshot of a test vault. Never a real vault, password or export.
+
+## Known limits
+
+- The two programs are not signed.
+- Hiding the window from screenshots is best effort. Before Windows 10 version 2004 captures
+  show a black box in its place.
+- A window that is stopped by force (Task Manager) cannot clear the clipboard first.
+- Administrators of the PC can always take over your files. The vault is encrypted, so they
+  still need the master password.
+
+## Tests
+
+```powershell
+cargo test --workspace --locked
+```
+
+[CONTRIBUTING.md](../CONTRIBUTING.md) explains the other checks, and how to build and test the
+Windows version from Linux.

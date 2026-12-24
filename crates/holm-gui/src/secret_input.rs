@@ -240,10 +240,6 @@ impl SecretInput {
     /// Borrowed, never copied here. The caller must paint it and drop it in the same
     /// frame, and must not store it.
     #[must_use]
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the screens that paint it build on macOS only")
-    )]
     pub(crate) fn expose_for_paint(&self) -> &str {
         core::str::from_utf8(&self.bytes).unwrap_or("")
     }

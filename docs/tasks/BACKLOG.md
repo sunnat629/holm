@@ -43,11 +43,11 @@ One line per deferral. Each names the phase or trigger that closes it. Reasons a
 - [x] Fixed-key full-open fuzz target. Done in Phase 2 Task 13 (#25): `open_fixed_key` and `decode_body`.
 - SBOM with `cargo-cyclonedx`. Closes in Phase 6 (release work).
 - `--all-features` release guard (`test-vectors` and `fuzzing` must not ship). Closes in Phase 6.
-- Linux and Windows are untested until Actions returns. Trigger: Actions re-enabled.
+- Linux and Windows tests run in `scripts/ci-local.sh` on Linux (Windows through Wine). Left: a run on real Windows. Trigger: Actions re-enabled.
 - Upstream `chacha20` does not wipe its HChaCha20 subkey. Track an upstream issue or PR; revisit on each chacha20 bump.
 - NFD stale-temp: a stale temp file left by a name that differs only by Unicode normalisation (NFD) is not found by the stale-temp sweep. Trigger: Phase 5 platform hardening.
 - `mlock` for Argon2 memory and keys. Closes in the `holm-platform` phase.
-- Remove the oracle-only `cargo audit` ignores (RUSTSEC-2026-0367, -0368, -0369, zip 8.6.0). Trigger: `libsodium-sys-stable` moves to zip 9.
+- [x] The oracle-only `cargo audit` ignores for zip 8 are gone: `libsodium-sys-stable` 1.25 uses zip 9.
 - Optional: a separate `deny.toml` for `fuzz/` and `oracle/`. Trigger: if their dependency graphs drift from the product's.
 
 ## Phase 4 (moved from Phase 2)
@@ -90,8 +90,8 @@ Phase 5 (platform hardening and GUI polish)
 - GUI encrypted backup button: thin GUI; the CLI has `holm export --backup`.
 - Restore from Trash and empty Trash in the CLI: not in spec section 8.10's command list; the GUI trash screen is Phase 5.
 - Multi-line notes and note bodies typed in the CLI: a hidden prompt reads one line; multi-line text comes in by import or the Phase 5 GUI.
-- `--copy` on Linux and Windows: their clipboards need a process that stays alive; comes with the Phase 5 per-OS work.
-- Windows ACLs on the plaintext export file (today 0600 on Unix only).
+- [x] `--copy` on Linux and Windows. The program stays alive until it clears the clipboard.
+- [x] Windows ACLs on the vault, its copies and the plaintext export file.
 - Show the other item types (crypto, recovery phrase, notes) in the GUI list; today a count line only.
 - Password from a file descriptor for scripts (Phase 6 at the earliest; needs an owner call).
 - [x] OS sleep, screen-lock and logout events. Done in Phase 5 Task 7 (shell: sleep and user switch; Ctrl-Cmd-Q screen lock still idle-only).
@@ -101,7 +101,7 @@ Phase 5 (platform hardening and GUI polish)
 - P5 T7 review M8: the shell's `/dev/console` owner check treats a read error as no change (never locks on it), and re-takes the owner at each unlock, so over SSH it watches whoever owns the screen. Revisit if a stricter rule is wanted.
 - Screen-capture exclusion (`with_content_protected`).
 - Per-OS durable save.
-- Windows and Linux GUI (winit `x11` and `wayland` features), and compiling the Linux and Windows builds at all (nothing compiles them while Actions is off).
+- [x] Windows and Linux windows. Linux uses X11 (XWayland on a Wayland desktop), see DECISIONS. Left: a native Wayland window, once it can report that it was minimised.
 - A change-password screen that handles `PasswordChangeUncertain` (the session may already hold the new keys; say so, don't just report failure).
 - The three-pane layout, categories, trash, settings, generator UI and the other 16 screens.
 - Recovery phrase, crypto address and secure note items; notes on logins (an edit keeps existing notes unchanged until then).

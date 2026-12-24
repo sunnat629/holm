@@ -1,11 +1,9 @@
-#![cfg(target_os = "macos")]
 //! The Phase 3 walking skeleton, end to end and headless: create a vault, add a login,
 //! copy its password, lock, open the vault again in a new app, and see the item. Then
 //! check what the flow left on disk.
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -147,7 +145,9 @@ fn walking_skeleton_create_add_lock_unlock_see_item() {
     run_flow(dir.path());
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
     std::fs::symlink_metadata(path)
         .unwrap()
         .permissions()
@@ -179,11 +179,14 @@ fn no_plaintext_on_disk() {
     assert_eq!(names, ["holm.lock", "holm.vault"]);
 
     // Owner-only folder and files, all of them regular, the lock file empty.
+    // (On Windows, `win32`'s own test reads the access lists.)
+    #[cfg(unix)]
     assert_eq!(mode(folder), 0o700);
     let lock = folder.join("holm.lock");
     for file in [&vault, &lock] {
         let meta = std::fs::symlink_metadata(file).unwrap();
         assert!(meta.file_type().is_file());
+        #[cfg(unix)]
         assert_eq!(mode(file), 0o600);
     }
     assert_eq!(std::fs::metadata(&lock).unwrap().len(), 0);

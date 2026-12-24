@@ -1,9 +1,10 @@
 //! The terminal prompt for holm-cli: one line read from the controlling terminal,
 //! with or without echo.
 //!
-//! Input comes only from `/dev/tty`, never from the process's standard input, so a
-//! password can't arrive through a pipe or a redirected file. If the process has no
-//! controlling terminal, every function here returns [`TtyError::NoTerminal`].
+//! Input comes only from `/dev/tty` (on Windows, the attached console), never from the
+//! process's standard input, so a password can't arrive through a pipe or a redirected
+//! file. If the process has no terminal, every function here returns
+//! [`TtyError::NoTerminal`].
 //!
 //! While a prompt is open the terminal is in a raw mode: no echo, no line editing
 //! by the kernel, and no signal keys. The small line editor in this module handles
@@ -19,7 +20,9 @@
 //! The typed bytes go into a buffer allocated once, at the caller's limit, and wiped
 //! on every exit path. Nothing here formats the input or puts it in an error.
 //!
-//! Unix only. On other systems every function returns [`TtyError::Unsupported`].
+//! The line editor and the read loop are the same on every system. Only opening the
+//! terminal, its raw mode and one read differ: termios here for Unix, and
+//! `win32::console` for Windows.
 
 #![forbid(unsafe_code)]
 
@@ -43,8 +46,6 @@ pub enum TtyError {
     TooLong,
     /// The input was not valid UTF-8. Nothing typed is kept.
     NotUtf8,
-    /// This system has no terminal support in Holm.
-    Unsupported,
     /// Any other terminal error, by its kind.
     Io(ErrorKind),
 }
@@ -78,10 +79,6 @@ impl std::fmt::Debug for LineOpts<'_> {
 
 /// How [`edit`] stopped without an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    all(not(unix), not(test)),
-    expect(dead_code, reason = "the editor runs only on Unix terminals")
-)]
 pub(crate) enum EditEnd {
     /// Enter (CR or LF) ended the line.
     Enter,
@@ -91,10 +88,6 @@ pub(crate) enum EditEnd {
 
 /// The state of an escape sequence the editor is skipping.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    all(not(unix), not(test)),
-    expect(dead_code, reason = "the editor runs only on Unix terminals")
-)]
 enum Escape {
     /// Not in a sequence.
     None,
@@ -121,10 +114,6 @@ enum Escape {
 ///   leave a copy of the input in freed memory).
 ///
 /// Every error wipes `buf`. Removed bytes are zeroed before the length shrinks.
-#[cfg_attr(
-    all(not(unix), not(test)),
-    expect(dead_code, reason = "the editor runs only on Unix terminals")
-)]
 pub(crate) fn edit(
     bytes: &mut dyn Iterator<Item = u8>,
     buf: &mut Zeroizing<Vec<u8>>,
@@ -248,18 +237,9 @@ fn is_continuation(byte: u8) -> bool {
 /// [`TtyError::NoTerminal`] without a controlling terminal; [`TtyError::Cancelled`]
 /// for Ctrl-C; [`TtyError::EndOfInput`] for Ctrl-D on an empty line or a closed
 /// terminal; [`TtyError::TooLong`];
-/// [`TtyError::NotUtf8`]; [`TtyError::Io`] for any other terminal error; and
-/// [`TtyError::Unsupported`] off Unix.
+/// [`TtyError::NotUtf8`]; and [`TtyError::Io`] for any other terminal error.
 pub fn read_line(prompt: &str, opts: LineOpts<'_>) -> Result<Option<Zeroizing<String>>, TtyError> {
-    #[cfg(unix)]
-    {
-        unix::read_line(prompt, opts)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (prompt, opts);
-        Err(TtyError::Unsupported)
-    }
+    prompt::read_line(prompt, opts)
 }
 
 /// Waits until `until` for Enter or Ctrl-C on the terminal. Returns true if one of
@@ -267,49 +247,95 @@ pub fn read_line(prompt: &str, opts: LineOpts<'_>) -> Result<Option<Zeroizing<St
 /// Other keys are read and dropped.
 ///
 /// # Errors
-/// [`TtyError::NoTerminal`], [`TtyError::Io`], or [`TtyError::Unsupported`] off Unix.
+/// [`TtyError::NoTerminal`] or [`TtyError::Io`].
 pub fn wait_for_key(
     until: Instant,
     interrupt: Option<&dyn Fn() -> bool>,
 ) -> Result<bool, TtyError> {
-    #[cfg(unix)]
-    {
-        unix::wait_for_key(until, interrupt)
+    prompt::wait_for_key(until, interrupt)
+}
+
+/// Turns the UTF-16 units of the Windows console's key events into the UTF-8 bytes that
+/// [`edit`] reads. A character outside the basic plane comes as two units, in two events.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct Utf16Keys {
+    /// The first unit of a pair, waiting for the second.
+    high: Option<u16>,
+    /// Bytes in the order they were typed. The first `taken` were handed out and wiped.
+    ready: Zeroizing<Vec<u8>>,
+    taken: usize,
+}
+
+#[cfg(any(windows, test))]
+impl Utf16Keys {
+    /// Adds one unit. Zero (a key with no text, such as an arrow) and Escape are dropped:
+    /// Windows sends no escape sequences here, so a lone Escape must not swallow the next
+    /// key. Half a pair becomes a byte that is never valid UTF-8, so the line is refused
+    /// instead of changed.
+    pub(crate) fn push(&mut self, unit: u16) {
+        if matches!(unit, 0 | 0x1b) {
+            return;
+        }
+        let pair = [self.high.take().unwrap_or(0), unit];
+        let units = if pair[0] == 0 { &pair[1..] } else { &pair[..] };
+        match char::decode_utf16(units.iter().copied()).next() {
+            Some(Ok(c)) => {
+                let mut utf8 = Zeroizing::new([0_u8; 4]);
+                self.ready
+                    .extend_from_slice(c.encode_utf8(&mut *utf8).as_bytes());
+            }
+            Some(Err(_)) if units.len() == 1 && (0xd800..0xdc00).contains(&unit) => {
+                self.high = Some(unit);
+            }
+            _ => self.ready.push(0xff),
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (until, interrupt);
-        Err(TtyError::Unsupported)
+
+    /// The next byte, oldest first. Its place in the queue is wiped.
+    pub(crate) fn pop(&mut self) -> Option<u8> {
+        let Some(slot) = self.ready.get_mut(self.taken) else {
+            self.ready.clear();
+            self.taken = 0;
+            return None;
+        };
+        self.taken += 1;
+        let byte = *slot;
+        slot.zeroize();
+        Some(byte)
     }
 }
 
 #[cfg(unix)]
 mod unix {
-    //! The `/dev/tty` side: open, raw mode with a restoring guard, byte reads.
+    //! The `/dev/tty` side: open, and raw mode with a restoring guard.
 
     use std::fs::{File, OpenOptions};
-    use std::io::{ErrorKind, Read, Write};
-    use std::mem;
-    use std::time::Instant;
+    use std::io::{self, Read, Write};
 
     use rustix::io::Errno;
     use rustix::termios::{
         LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios, tcflush, tcgetattr,
         tcsetattr,
     };
-    use zeroize::{Zeroize, Zeroizing};
 
-    use super::{EditEnd, LineOpts, TtyError, edit};
+    use super::TtyError;
 
     /// The controlling terminal's device.
     const TTY_PATH: &str = "/dev/tty";
 
+    /// The controlling terminal.
+    pub(super) struct Tty {
+        file: File,
+        polling: bool,
+    }
+
     /// Puts the saved terminal mode back when it drops, after discarding unread input
     /// if `flush_input` is set.
-    struct ModeGuard<'a> {
+    pub(super) struct ModeGuard<'a> {
         tty: &'a File,
         saved: Termios,
-        flush_input: bool,
+        pub(super) flush_input: bool,
     }
 
     impl Drop for ModeGuard<'_> {
@@ -323,61 +349,94 @@ mod unix {
         }
     }
 
-    /// Opens the controlling terminal for reading and writing.
-    fn open_tty() -> Result<File, TtyError> {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(TTY_PATH)
-            .map_err(|_| TtyError::NoTerminal)
-    }
-
     fn errno(e: Errno) -> TtyError {
         if e == Errno::NOTTY {
             TtyError::NoTerminal
         } else {
-            TtyError::Io(std::io::Error::from(e).kind())
+            TtyError::Io(io::Error::from(e).kind())
         }
     }
 
-    fn io_kind(e: &std::io::Error) -> TtyError {
-        TtyError::Io(e.kind())
+    impl Tty {
+        /// Opens the controlling terminal for reading and writing. When `polling`, a read
+        /// gives up after 0.1 s with zero bytes, once [`Tty::raw_mode`] is on.
+        pub(super) fn open(polling: bool) -> Result<Tty, TtyError> {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(TTY_PATH)
+                .map(|file| Tty { file, polling })
+                .map_err(|_| TtyError::NoTerminal)
+        }
+
+        /// Saves the mode, installs the guard, then switches to raw mode: no echo, no
+        /// canonical line editing, no signal keys, no extended input processing. When
+        /// polling, reads wake every 0.1 s (`VMIN = 0`, `VTIME = 1`); otherwise a read
+        /// blocks for a byte (`VMIN = 1`, `VTIME = 0`), so a read of zero bytes means the
+        /// terminal closed.
+        pub(super) fn raw_mode(&self) -> Result<ModeGuard<'_>, TtyError> {
+            let saved = tcgetattr(&self.file).map_err(errno)?;
+            let mut raw = saved.clone();
+            let guard = ModeGuard {
+                tty: &self.file,
+                saved,
+                flush_input: false,
+            };
+            raw.local_modes.remove(
+                LocalModes::ECHO
+                    | LocalModes::ECHONL
+                    | LocalModes::ICANON
+                    | LocalModes::ISIG
+                    | LocalModes::IEXTEN,
+            );
+            let (vmin, vtime) = if self.polling { (0, 1) } else { (1, 0) };
+            raw.special_codes[SpecialCodeIndex::VMIN] = vmin;
+            raw.special_codes[SpecialCodeIndex::VTIME] = vtime;
+            // `Flush` (TCSAFLUSH), not `Now`: input typed before the prompt appeared
+            // (typeahead) is discarded when raw mode starts. That input was typed while
+            // the terminal still echoed, so it was shown in the clear; with `Now` it
+            // stayed queued and the first read took it as the start of the password.
+            // Discarding it means a secret is only ever what was typed after the no-echo
+            // prompt. Output already written is still sent first. No headless test:
+            // proving this needs a pseudo-terminal, which std can't open and rustix opens
+            // only behind a feature Holm doesn't enable; `manual_typeahead_is_discarded`
+            // checks it by hand.
+            tcsetattr(&self.file, OptionalActions::Flush, &raw).map_err(errno)?;
+            Ok(guard)
+        }
     }
 
-    /// Saves the mode, installs the guard, then switches to raw mode: no echo, no
-    /// canonical line editing, no signal keys, no extended input processing. When
-    /// `polling` (a deadline or an interrupt is set), reads wake every 0.1 s (`VMIN = 0`,
-    /// `VTIME = 1`) so both are checked; otherwise a read blocks for a byte (`VMIN = 1`,
-    /// `VTIME = 0`), so a read of zero bytes means the terminal closed.
-    fn raw_mode(tty: &File, polling: bool) -> Result<ModeGuard<'_>, TtyError> {
-        let saved = tcgetattr(tty).map_err(errno)?;
-        let mut raw = saved.clone();
-        let guard = ModeGuard {
-            tty,
-            saved,
-            flush_input: false,
-        };
-        raw.local_modes.remove(
-            LocalModes::ECHO
-                | LocalModes::ECHONL
-                | LocalModes::ICANON
-                | LocalModes::ISIG
-                | LocalModes::IEXTEN,
-        );
-        let (vmin, vtime) = if polling { (0, 1) } else { (1, 0) };
-        raw.special_codes[SpecialCodeIndex::VMIN] = vmin;
-        raw.special_codes[SpecialCodeIndex::VTIME] = vtime;
-        // `Flush` (TCSAFLUSH), not `Now`: input typed before the prompt appeared
-        // (typeahead) is discarded when raw mode starts. That input was typed while the
-        // terminal still echoed, so it was shown in the clear; with `Now` it stayed
-        // queued and the first read took it as the start of the password. Discarding it
-        // means a secret is only ever what was typed after the no-echo prompt. Output
-        // already written is still sent first. No headless test: proving this needs a
-        // pseudo-terminal, which std can't open and rustix opens only behind a feature
-        // Holm doesn't enable; `manual_typeahead_is_discarded` checks it by hand.
-        tcsetattr(tty, OptionalActions::Flush, &raw).map_err(errno)?;
-        Ok(guard)
+    impl Read for &Tty {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            (&self.file).read(out)
+        }
     }
+
+    impl Write for &Tty {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            (&self.file).write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            (&self.file).flush()
+        }
+    }
+}
+
+mod prompt {
+    //! The read loop: one byte at a time, with a deadline and an interrupt.
+
+    use std::io::{ErrorKind, Read, Write};
+    use std::mem;
+    use std::time::Instant;
+
+    use zeroize::{Zeroize, Zeroizing};
+
+    #[cfg(unix)]
+    use super::unix::Tty;
+    use super::{EditEnd, LineOpts, TtyError, edit};
+    #[cfg(windows)]
+    use crate::win32::console::Tty;
 
     /// Why [`TtyBytes`] stopped yielding bytes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -468,12 +527,12 @@ mod unix {
         prompt: &str,
         opts: LineOpts<'_>,
     ) -> Result<Option<Zeroizing<String>>, TtyError> {
-        let tty = open_tty()?;
-        let mut guard = raw_mode(&tty, polling(&opts))?;
+        let tty = Tty::open(polling(&opts))?;
+        let mut guard = tty.raw_mode()?;
         let mut out = &tty;
         out.write_all(prompt.as_bytes())
             .and_then(|()| out.flush())
-            .map_err(|e| io_kind(&e))?;
+            .map_err(|e| TtyError::Io(e.kind()))?;
         let (line, flush_input) = read_edited(&tty, &mut out, &opts);
         guard.flush_input = flush_input;
         drop(guard);
@@ -548,8 +607,8 @@ mod unix {
         until: Instant,
         interrupt: Option<&dyn Fn() -> bool>,
     ) -> Result<bool, TtyError> {
-        let tty = open_tty()?;
-        let _guard = raw_mode(&tty, true)?;
+        let tty = Tty::open(true)?;
+        let _guard = tty.raw_mode()?;
         let mut bytes = TtyBytes {
             reader: &tty,
             now: Instant::now,
@@ -826,6 +885,27 @@ mod tests {
             &mut out,
         );
         (end, buf.to_vec())
+    }
+
+    #[test]
+    fn utf16_keys_become_utf8_in_order() {
+        fn typed(units: &[u16]) -> Vec<u8> {
+            let mut keys = Utf16Keys::default();
+            for unit in units {
+                keys.push(*unit);
+            }
+            std::iter::from_fn(|| keys.pop()).collect()
+        }
+        let text = "a\u{e9}\u{20ac}\u{1f511}z";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        assert_eq!(typed(&units), text.as_bytes());
+        assert_eq!(
+            typed(&[0, 0x1b, 0x61]),
+            b"a",
+            "arrows and Escape add nothing"
+        );
+        assert_eq!(typed(&[0xdc00, 0x61]), [0xff, 0x61]);
+        assert!(std::str::from_utf8(&typed(&[0xd83d, 0x61])).is_err());
     }
 
     #[test]

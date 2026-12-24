@@ -526,7 +526,9 @@ Known gaps:
   power fails is not tested.
 - A directory sync that the volume does not support (some FAT, exFAT and network
   volumes) is skipped, so on those volumes a completed rename may not survive a power loss.
-- Windows write-through and the Windows directory sync wait for Phase 5. The lock that
+- Windows has no directory sync. There a save is moved into place with
+  `MOVEFILE_WRITE_THROUGH`, which returns once the move is on disk as far as Windows
+  reports it. The lock that
   stops two Holm processes opening the same vault (`holm.lock`, see below) arrived in
   Phase 3. `holm-gui` and `holm-cli` (Phase 4) both take it before asking for a password;
   `FsStore` and `Session` do not, so any new client must take it too.
@@ -586,8 +588,8 @@ Known gaps:
   to an exclusive create that is not crash-atomic (see `FsStore::create_new`). A crash
   there can leave a short file; for `keep_backup_copy` that is a short `.bak`, which the
   next migration attempt refuses (same name, other bytes) until the user removes it. Phase 5.
-- The Linux and Windows builds are not compiled: local CI runs on macOS and GitHub
-  Actions is off. Phase 5.
+- Linux and Windows are built and tested by hand (Windows under Wine too), because GitHub
+  Actions is off. See "Windows and Linux" below for what differs.
 - `PasswordChangeUncertain` has no GUI: there is no change-password screen yet, and the
   Phase 5 screen must say the new password may already be needed. Phase 5.
 - 206 `cargo vet` exemptions cover the GUI crates (note `gui-only, pre-release; audit or
@@ -668,7 +670,8 @@ Known gaps:
   with a copy of the file.
 - The terminal driver, the shell's line discipline before raw mode starts, and the
   kernel's tty buffers can hold typed bytes Holm cannot wipe.
-- `tty` is not built on Windows yet; there every prompt fails with fixed text. Phase 5.
+- On Windows the prompts read keys from the console (`CONIN$`) with echo and line editing
+  off, into wiping buffers. The console host has its own input buffer Holm cannot wipe.
 - `holm shell` locks on sleep (with `lock_on_sleep` on) by watching the wall clock gain
   on the monotonic clock while it waits at a prompt; a partly typed line is wiped, not
   run. It also locks when `/dev/console` gets a new owner (fast user switching, or the
@@ -684,6 +687,31 @@ Known gaps:
   URL and named category. Fields move into vault text without another copy. Paths
   and other command references still use ordinary `PathBuf` and `String` values;
   operating-system argument storage is outside this wiping guarantee.
+
+## Windows and Linux
+
+The vault file, the cryptography and every limit on it are the same on each system. The
+calls into the system differ:
+
+| | Windows | Linux |
+|---|---|---|
+| Files only you can open | An access list set at creation: this user and SYSTEM, nothing inherited | Mode 0600, folder 0700 |
+| Crash dumps | Error reporting is told to leave out the heap, and the crash dialog is off | `RLIMIT_CORE` 0 and not dumpable, so a piped crash handler gets nothing and other processes of the user cannot attach |
+| Copy hint | Kept out of clipboard history, cloud clipboard and monitors | `x-kde-passwordManagerHint`, which KDE and some others respect |
+| Sleep and screen lock | The session state is read twice a second; sleep shows as a gap between two clocks | `PrepareForSleep` and `Lock` from logind, and the desktop's `ScreenSaver` signal, over the local D-Bus |
+| Screenshots | `WDA_EXCLUDEFROMCAPTURE`, or `WDA_MONITOR` before version 2004 | No such control on X11 |
+
+Limits:
+
+- Windows: an existing vault folder with a looser access list is used as it is. The files
+  Holm makes inside it keep their own list.
+- Windows: a screen lock is noticed within about half a second, not at the instant.
+- Linux: the window uses X11, through XWayland on a Wayland desktop. Any X11 program of the
+  same user can read keystrokes and take pictures of an X11 window. That is how X11 works.
+- Linux: a desktop that sends none of those signals leaves the lock to the idle timer and
+  the sleep check. `holm shell` on Linux does not listen to them at all.
+- Linux: a copied value is served by Holm itself. If Holm ends, the value is gone, unless a
+  clipboard manager kept a copy.
 
 ## Import and export (Phase 4)
 
@@ -740,7 +768,8 @@ Known gaps:
   app closes. It is a display field, not a secret. The vault search box is a plain
   `TextEdit` too and shares this exposure: what the user typed to search (a title,
   username or URL fragment) stays in its undo history after a lock until the app closes.
-  Windows file permissions on the export file are Phase 5.
+  On Windows the export file gets the same access list as the vault: this user and the
+  system account only.
 
 ## Not claimed
 

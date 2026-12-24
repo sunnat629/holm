@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The press-and-hold eye on every password input, driven headless through the app.
 
 mod common;

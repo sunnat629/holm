@@ -37,7 +37,7 @@ Then Holm runs Argon2id, version 1.3, with:
 
 Why Argon2id: it is designed to be expensive in memory, not only in CPU time. A person unlocking once waits a fraction of a second. An attacker who guesses billions of passwords has to pay that memory cost on every guess, and memory is hard to scale on a GPU or a custom chip.
 
-Why these numbers: 256 MiB is large enough to hurt a guessing rig and small enough for any Mac. On the developer's machine (an Apple M3 Pro) one run takes about 0.36 seconds. RFC 9106's lower-memory recommendation also uses 3 passes (with 64 MiB and 4 lanes), and Holm's floor is the same 64 MiB and 3 passes. Parallelism is 1 so that every accepted setting can be cross-checked against libsodium in the `oracle/` tests. The default is marked provisional in CRYPTO.md, so expect it to be tuned.
+Why these numbers: 256 MiB is large enough to hurt a guessing rig and small enough for any current computer. On the developer's machine (an Apple M3 Pro) one run takes about 0.36 seconds. RFC 9106's lower-memory recommendation also uses 3 passes (with 64 MiB and 4 lanes), and Holm's floor is the same 64 MiB and 3 passes. Parallelism is 1 so that every accepted setting can be cross-checked against libsodium in the `oracle/` tests. The default is marked provisional in CRYPTO.md, so expect it to be tuned.
 
 The file also records the settings it was made with. Holm refuses to open a file that asks for less than 64 MiB with 3 iterations, and a file that asks for too much (over 1 GiB, over 16 iterations, or more than 4 GiB of total memory passes). The check runs on public header bytes before Argon2 starts, so a hostile file cannot make Holm allocate 100 GiB.
 

@@ -255,7 +255,7 @@ pub(crate) struct VaultView {
     today: Option<CalendarDate>,
     /// Wall time, set by the app each frame, for the cards' updated time. Display only.
     now: Timestamp,
-    /// The Mac's zone offset from UTC in seconds, set with `now`. Display only.
+    /// The local zone offset from UTC in seconds, set with `now`. Display only.
     utc_offset_secs: i32,
     /// The UTC day the row badges were counted from. A new day rebuilds the rows.
     built_day: Option<CalendarDate>,
@@ -345,7 +345,7 @@ impl VaultView {
         self.today = today;
     }
 
-    /// Sets the wall time and the Mac's zone offset for the cards' updated time. Display
+    /// Sets the wall time and the local zone offset for the cards' updated time. Display
     /// only: nothing here decides anything from them.
     pub(crate) fn set_clock(&mut self, now: Timestamp, utc_offset_secs: i32) {
         self.now = now;

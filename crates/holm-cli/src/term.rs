@@ -19,13 +19,18 @@ use zeroize::Zeroizing;
 /// what was typed and answers `Ok(None)` (or false for a wait). `None` never stops.
 pub type Interrupt<'a> = Option<&'a dyn Fn() -> bool>;
 
-/// The device whose owner is the user at the Mac's screen.
+/// The device whose owner is the user at a Mac's screen.
+#[cfg(unix)]
 const CONSOLE: &str = "/dev/console";
 
-/// The user id that owns `/dev/console`, which macOS gives to the user at the screen:
-/// root at the login window, the other user after a fast user switch. A screen lock
-/// (Ctrl-Cmd-Q) keeps the same owner. None when it can't be read (missing, an error,
-/// or not Unix); the caller treats that as no change. Std only: one `stat`.
+/// A number that changes when someone else gets the screen, or None when it can't be read;
+/// the caller treats that as no change.
+///
+/// On Unix it is the user id that owns `/dev/console`, with one `stat`. macOS gives that
+/// to the user at the screen: root at the login window, the other user after a fast user
+/// switch. A screen lock (Ctrl-Cmd-Q) keeps the same owner. On Linux it is always root, so
+/// it never changes. On Windows it is 1 while the screen is locked or another user has it,
+/// and 0 otherwise.
 #[must_use]
 pub fn console_owner() -> Option<u32> {
     #[cfg(unix)]
@@ -33,10 +38,9 @@ pub fn console_owner() -> Option<u32> {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata(CONSOLE).ok().map(|m| m.uid())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = CONSOLE;
-        None
+        holm_platform::win32::session_away().map(u32::from)
     }
 }
 
@@ -134,7 +138,7 @@ pub trait Terminal {
     }
 }
 
-/// The controlling terminal (`/dev/tty`).
+/// The controlling terminal (`/dev/tty`), or the Windows console.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RealTerminal;
 

@@ -16,14 +16,14 @@ targets = [
 # Defaults: vulnerabilities and unmaintained crates are errors.
 version = 2
 # Unmaintained notices (not vulnerabilities) for the zbus 5 family, merged into zbus 6.
-# They reach the lockfile only through accesskit_winit -> accesskit_unix (Linux AT-SPI),
-# and holm-gui's GUI stack is a macOS-only dependency, so no Holm build compiles them
-# (`cargo tree -p holm-gui --target <each desktop triple> -i zbus` prints nothing).
-# Revisit when the Linux GUI lands (Phase 5) or eframe moves to zbus 6.
+# Linux builds only. zbus 5 itself is maintained; these are its own parts. It comes with
+# accesskit_unix (screen readers), and holm-platform uses the same copy to hear the desktop
+# lock and sleep. Local D-Bus only, no network. Revisit when accesskit moves to zbus 6:
+# holm-platform must move with it, so that only one copy is built.
 ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "zvariant: Linux-only accesskit_unix path, never built by Holm (Phase 3 GUI is macOS-only)" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names: Linux-only accesskit_unix path, never built by Holm (Phase 3 GUI is macOS-only)" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: Linux-only accesskit_unix path, never built by Holm (Phase 3 GUI is macOS-only)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained notice only, part of zbus 5 (Linux desktop bus)" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained notice only, part of zbus 5 (Linux desktop bus)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained notice only, part of zbus 5 (Linux desktop bus)" },
 ]
 
 [licenses]
@@ -37,13 +37,13 @@ allow = [
     "BSD-3-Clause",
     "Unicode-3.0",
     "Zlib",
-    # Permissive. Only clipboard-win and error-code (arboard's Windows back end) use it.
-    # arboard is a macOS-only dependency of holm-gui, so neither is built in Phase 3.
+    # Permissive. Only clipboard-win and error-code (arboard's Windows back end) use it,
+    # and they are built into the Windows programs.
     "BSL-1.0",
 ]
 # ISC is permissive, but it is allowed for one crate only, not added to `allow`:
-# libloading IS built on macOS (eframe turns on glutin's `egl` feature, which pulls it in),
-# so it ships in the Holm.app binary. On Linux it would also come through wayland's dlib.
+# libloading is built on every desktop system (eframe turns on glutin's `egl` feature, which
+# pulls it in; on Linux the X11 libraries load through it too), so it ships in the window app.
 exceptions = [
     { crate = "libloading", allow = ["ISC"] },
 ]

@@ -49,7 +49,7 @@ pub struct FakeTerminal {
     pub prompts: Vec<(Kind, String)>,
     pub wait_answer: bool,
     pub on_wait: Option<Box<dyn FnMut()>>,
-    /// Models a wait whose monotonic deadline never comes (the Mac slept, so
+    /// Models a wait whose monotonic deadline never comes (the computer slept, so
     /// `Instant` stood still): after `on_wait`, only the interrupt can end it, and a
     /// wait with no interrupt, or one that never fires, panics.
     pub wait_stalls: bool,

@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The search box, driven headless through the whole app.
 
 mod common;

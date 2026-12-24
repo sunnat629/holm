@@ -4,27 +4,70 @@ Thanks for helping. Holm is a security tool, so some rules are strict.
 
 ## Build and test
 
-Install [rustup](https://rustup.rs). The pinned toolchain installs itself on first use.
+You can work on Holm from a Mac, Windows or Linux. The [README](README.md#build-it-yourself)
+lists the tools to install. rustup fetches the pinned Rust version on the first build.
 
-The merge gate is the local CI script:
+Before every push, on any system:
+
+```sh
+cargo fmt --all --check
+```
+
+```sh
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+```sh
+cargo test --workspace --locked
+```
+
+The tests need no screen, network, real clipboard or real vault. They use made-up secrets in
+temporary folders.
+
+### The full check: our own CI
+
+Holm does not depend on GitHub Actions. One script is the CI and the merge gate, on your own
+machine. Linux is the best place for it, because there it covers all three systems: it runs
+every test on Linux and as Windows programs (through Wine), and it compiles and lints the Mac
+code. It also runs the supply-chain checks (cargo-deny, cargo-audit, cargo-vet), a libsodium
+cross-check, an old-version check and a short fuzz run.
+
+Once, on Ubuntu or Debian, to install the tools:
+
+```sh
+bash scripts/ci-setup-linux.sh
+```
+
+Then, after each commit:
 
 ```sh
 bash scripts/ci-local.sh
 ```
 
-It runs formatting, clippy, the tests, the supply-chain checks (cargo-deny, cargo-audit,
-cargo-vet), a libsodium cross-check in `oracle/` and a short fuzz run in `fuzz/`. It needs
-the exact tool versions it checks, and it prints the install command for anything missing.
-To check your setup without running the gates, use `bash scripts/ci-local.sh --preflight`.
+It needs a clean working tree, so commit first. It stops at the first problem. A pass ends
+with a line that starts `ALL GATES PASSED`; paste it into your pull request. The full output
+is in `target/ci/`, one file per commit. Allow about half an hour and 30 GB of disk.
 
-The script only passes on a clean working tree, so commit or stash first.
+It also runs on a Mac, where it checks the Mac only, plus the app bundle and the timing
+budgets, which nothing else can. A maintainer runs it there before a release.
 
-A pass ends with the line `ALL GATES PASSED`. Paste it into your pull request.
+To check your setup without running anything, use `bash scripts/ci-local.sh --preflight`. The
+workflows in `.github/workflows/` run by hand only and are not needed.
 
-## No GitHub Actions minutes needed
+### Test the other systems
 
-The workflows in `.github/workflows/` only run by hand. Every gate runs on your own machine
-through `scripts/ci-local.sh`, so you do not need Actions minutes to contribute.
+Code for one system lives in `holm-platform`, in files named after it: `win32.rs` and
+`window_windows.rs`, `window_linux.rs`, and `window.rs` for the Mac. When you touch one, build
+and test there. Say in the pull request which systems you tried.
+
+No Windows PC? After `ci-setup-linux.sh`, this runs only the Windows tests on Linux:
+
+```sh
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER="$PWD/scripts/lib/wine-runner.sh" cargo test --workspace --locked --target x86_64-pc-windows-gnu
+```
+
+Wine is close, not equal. Sleep, the lock screen, capture hiding and file access lists need a
+real Windows PC.
 
 ## Dev unlock (debug builds only)
 
@@ -86,9 +129,9 @@ or `unsafe` get a closer security review. Nits do not block a merge.
 ## Security rules
 
 - No new network code. Holm stays offline.
-- No `unsafe` code, except in `crates/holm-platform/src/window.rs` and
-  `crates/holm-platform/src/zeroing_alloc.rs`. The test-only FFI in `oracle/` is the other
-  exception, and it never ships.
+- No `unsafe` code, except in four files of `crates/holm-platform/src`: `win32.rs`,
+  `window.rs` (Mac), `window_linux.rs` and `zeroing_alloc.rs`. The test-only FFI in `oracle/`
+  is the other exception, and it never ships.
 - Secrets live in wiping types (`zeroize`).
 - Never log secrets, including in errors, panic messages and `Debug` output.
 - Every security claim needs a test, or must be written down as a limit.

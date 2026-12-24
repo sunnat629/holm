@@ -45,18 +45,48 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 thiserror = "2"
 subtle = "2.6"
 zxcvbn = { version = "3", default-features = false }
+# holm-platform on Windows: the no-echo console prompt, owner-only files, a durable
+# rename, the session lock state, the clock that stops in sleep, crash reports without
+# memory, and hiding the window from captures. Raw bindings only: every call is wrapped in
+# `holm-platform/src/win32.rs`. Pinned to the version arboard and rfd already pull in.
+windows-sys = { version = "=0.61.2", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_ErrorReporting",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_WindowsAndMessaging",
+] }
 # holm-platform on Unix: the no-echo password prompt (`tty` feature, termios) and
 # disabling core dumps (`process`). Pinned to the version the GUI graph already
 # locks, so neither use adds a crate to Cargo.lock.
-rustix = { version = "=1.1.5", default-features = false, features = ["std", "termios", "process"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios", "process"] }
 
-# GUI (holm-gui, macOS target only). Exact pins: a GUI bump is a reviewed change.
+# GUI (holm-gui). Exact pins: a GUI bump is a reviewed change.
 # eframe: `glow` renderer and `accesskit` (spec §10 screen readers) only. Off on purpose:
 # default_fonts, persistence, clipboard (pulls arboard's image decoders), wgpu, wayland,
 # x11, web_screen_reader, links, system_fonts. egui comes through `eframe::egui`.
 # Note: eframe 0.37 always depends on `image` with `png` on non-wasm targets, so a PNG
-# decoder ships in the macOS binary even with `clipboard` off.
+# decoder ships in the binary even with `clipboard` off.
 eframe = { version = "=0.37.0", default-features = false, features = ["glow", "accesskit"] }
+# Linux windows. X11 is switched on in winit and glutin directly, not through eframe's
+# `x11` feature: that one names `egui-wgpu?/x11`, which writes the whole wgpu tree
+# (about 25 crates Holm never builds) into Cargo.lock. X11 only, on purpose: on a Wayland
+# desktop Holm runs through XWayland, where the window can still tell that it is minimised
+# (Wayland never says) and the clipboard works on every desktop.
+winit = { version = "=0.30.13", default-features = false, features = ["x11", "rwh_06"] }
+glutin = { version = "=0.32.3", default-features = false, features = ["egl", "glx", "x11"] }
+glutin-winit = { version = "=0.5.0", default-features = false, features = ["egl", "glx", "x11"] }
+# Linux: the sleep and screen lock signals, read from D-Bus. Already in the graph through
+# accesskit_unix (screen readers). Local sockets only; `tokio` stays off.
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# Linux: `localtime_r`, for the local time in the list. Already in the graph.
+libc = { version = "=0.2.191", default-features = false }
 # Plain-text clipboard only; Holm calls it itself (no image support).
 arboard = { version = "=3.7.0", default-features = false }
 # holm-platform's macOS-only `gui-window` feature (holm-gui only): reads the window's
@@ -69,8 +99,9 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 # observers with a block. Both are already in the graph through objc2-app-kit and eframe.
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSNotification", "NSDistributedNotificationCenter", "NSOperation", "NSString", "NSTimeZone", "block2"] }
 block2 = { version = "=0.6.2", default-features = false, features = ["std"] }
-# Native open and save dialogs (holm-gui, macOS only). No default features: no async
-# runtime, no xdg-portal, no GTK. Newest release at least 14 days old when added.
+# Native open and save dialogs (holm-gui). No default features: no GTK, no Wayland. On
+# Linux holm-gui adds `xdg-portal`, the desktop's own file dialog over D-Bus. Newest
+# release at least 14 days old when added.
 rfd = { version = "=0.17.2", default-features = false }
 
 # Dev and test only
@@ -80,7 +111,7 @@ serde_json = "1"
 static_assertions = "1.1"
 # Throwaway directories for holm-platform tests. Already in the graph through proptest.
 tempfile = "3"
-# Headless egui tests for holm-gui (macOS only).
+# Headless egui tests for holm-gui.
 egui_kittest = { version = "=0.37.0", default-features = false }
 
 # Argon2 is slow in unoptimised builds. Optimise dependencies even in dev

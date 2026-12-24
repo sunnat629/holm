@@ -12,9 +12,9 @@ The workspace has five crates. Two more directories, `oracle/` and `fuzz/`, are 
 |---|---|---|
 | `holm-crypto` | Argon2id (`kdf`), XChaCha20-Poly1305 (`aead`), the OS random source (`random`), and the secret types `SecretKey`, `SecretBuf` and `MasterPassword` (`secret`). | Any file format, any vault concept, any I/O. |
 | `holm-core` | The vault itself: file format and parsing (`format`, `envelope_v2`, `index`, `record`, `padding`), the v1 to v2 migration (`migrate`), `Session`, items and fields, search, the password generator, the strength check, import and export, the unlock throttle, and the `VaultStore` and `Clock` traits. | Real files, terminals, windows, the clipboard. |
-| `holm-platform` | The real world: `fs_store` (durable atomic writes), the one-Holm-per-vault lock, paths, private files, the clipboard-clear timer, process hardening, a wiping global allocator, and the optional AppKit and terminal helpers. | Any crypto decision. |
+| `holm-platform` | The real world: `fs_store` (durable atomic writes), the one-Holm-per-vault lock, paths, private files, the clipboard-clear timer, process hardening, a wiping global allocator, terminal password entry, and the window helpers for each system. | Any crypto decision. |
 | `holm-cli` | The `holm` command: argument parsing (`args.rs`), one module per command (`commands/`), the interactive `holm shell`, and terminal password entry. | Vault logic. It calls `Session`. |
-| `holm-gui` | The macOS app built with egui: screens, widgets, the secret text input, the worker thread, and the GUI side of the clipboard. | Vault logic. It calls `Session`. |
+| `holm-gui` | The desktop app for Mac, Windows and Linux, built with egui: screens, widgets, the secret text input, the worker thread, and the GUI side of the clipboard. | Vault logic. It calls `Session`. |
 
 The code uses `fs_store` for disk and `Session` for everything else. Core never opens a file by itself. It talks to a `VaultStore` trait, and tests plug in an in-memory store.
 
@@ -47,8 +47,8 @@ Core has no I/O of its own, so the whole vault logic runs in plain unit tests. L
 The goal is that almost no line of Holm can cause memory unsafety.
 
 - The workspace sets `unsafe_code = "forbid"`. `holm-crypto`, `holm-core`, `holm-cli` and `holm-gui` also say `#![forbid(unsafe_code)]` in their crate roots.
-- `holm-platform` is the one crate that talks to the operating system, so its root is `#![deny(unsafe_code)]` and its `Cargo.toml` sets `unsafe_code = "deny"`. Every module in it says `#![forbid(unsafe_code)]`, except two.
-- Those two are `window.rs` (the AppKit calls, macOS and the `gui-window` feature only) and `zeroing_alloc.rs` (the allocator that wipes freed memory). Each has an `#![allow(unsafe_code, reason = "...")]` and a `// SAFETY:` comment on every unsafe block.
+- `holm-platform` is the one crate that talks to the operating system, so its root is `#![deny(unsafe_code)]` and its `Cargo.toml` sets `unsafe_code = "deny"`. Every module in it says `#![forbid(unsafe_code)]`, except four.
+- Those are one file per system and the allocator: `window.rs` (AppKit, macOS), `win32.rs` (every Windows call), `window_linux.rs` (the local time only) and `zeroing_alloc.rs` (the allocator that wipes freed memory). Each has an `#![allow(unsafe_code, reason = "...")]` and a `// SAFETY:` comment on every unsafe block.
 - `scripts/ci-local.sh` checks this. It fails if the `unsafe_code` lint level changes, or if `allow(unsafe_code` appears in any file that is not on the list.
 
 Lesson 65 shows how to wrap AppKit safely, and lesson 66 covers the wiping allocator.

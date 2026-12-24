@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! Copy and paste through Holm's own clipboard, driven headless with a fake clipboard.
 //!
 //! The kittest harness never calls `eframe::App::raw_input_hook`, so the tests that
@@ -262,6 +261,7 @@ fn cmd_c_in_title_copies_nothing() {
 /// `org.nspasteboard.ConcealedType`. It replaces whatever is on the clipboard, so it is
 /// run once by hand (Task 7): `cargo test -p holm-gui --locked --test clipboard --
 /// --ignored system_clipboard_marks_concealed`.
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "uses the real pasteboard; run by hand"]
 fn system_clipboard_marks_concealed() {

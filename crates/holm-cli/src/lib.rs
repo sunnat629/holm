@@ -34,8 +34,8 @@ pub use crate::output::CliError;
 use crate::term::Terminal;
 
 /// What a run needs from outside: the key-derivation costs for a new vault, a clock
-/// for each session, the default vault path, the clipboard, and who owns the Mac's
-/// screen.
+/// for each session, the default vault path, the clipboard, and who has the
+/// computer's screen.
 pub struct Env {
     /// The costs `init` uses. `KdfParams::DEFAULT` in the app; tests use the floor.
     pub kdf: KdfParams,
@@ -43,10 +43,10 @@ pub struct Env {
     pub clock: Box<dyn Fn() -> Box<dyn Clock>>,
     /// The vault used when `--vault` is not given.
     pub default_vault: Option<PathBuf>,
-    /// Opens the clipboard for `--copy`. The app opens the macOS pasteboard; tests
+    /// Opens the clipboard for `--copy`. The app opens the system clipboard; tests
     /// pass a fake.
     pub clip: Box<dyn Fn() -> Result<Box<dyn Clip>, ClipboardError>>,
-    /// The user id that owns the Mac's screen now, or None if it can't be read
+    /// A number for who has the screen now, or None if it can't be read
     /// ([`term::console_owner`] in the app; tests pass a fake). `holm shell` locks
     /// when it changes.
     pub console_owner: Rc<dyn Fn() -> Option<u32>>,
@@ -77,7 +77,7 @@ Commands:
                             address, memo, notes, body, phrase or field=N
                             (N from 1 to 10). Holm clears the clipboard
                             after the vault's clear time, or when you press
-                            Enter. macOS only.
+                            Enter.
   holm gen [KIND] [--copy]  Make a new password (default), passphrase or
                             username. No vault needed.
   holm add TYPE --title T   Add a login, crypto, phrase or note. Secrets are

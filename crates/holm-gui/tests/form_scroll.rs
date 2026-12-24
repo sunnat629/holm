@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The login form in the default window size: with many custom fields the form is
 //! taller than the window, and its Save and Cancel buttons must still be reachable by
 //! scrolling. Also the preset list. Driven headless on a fresh vault; the window size

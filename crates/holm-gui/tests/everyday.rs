@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The everyday paths of the open vault: typed changes that are never lost, Trash and
 //! its two ways out, editing every kind of item, the password generator, Settings, the
 //! master password and the categories. Driven headless through the whole app. Every
@@ -6,7 +5,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -750,25 +748,16 @@ fn categories_can_be_added_renamed_and_deleted() {
 
 // ---- a save that fails ----
 
-/// Makes every write of the vault fail (a folder open to other users is refused), or
-/// lets it work again.
-fn let_saves_fail(dir: &Path, fail: bool) {
-    let vault = vault_path(dir);
-    let mode = if fail { 0o777 } else { 0o700 };
-    let folder = vault.parent().unwrap();
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
 #[test]
 fn a_failed_save_after_trash_says_so_and_can_be_retried() {
     let dir = tempfile::tempdir().unwrap();
     let (mut harness, _clock, _fake) = open(dir.path());
     click(&mut harness, LOGIN);
-    let_saves_fail(dir.path(), true);
+    common::let_saves_fail(dir.path(), true);
     click(&mut harness, "Move to Trash");
     assert!(shows(&harness, messages::DIR_PERMISSIONS));
     assert!(!shows(&harness, LOGIN), "in Trash in memory");
-    let_saves_fail(dir.path(), false);
+    common::let_saves_fail(dir.path(), false);
     assert!(on_disk(dir.path(), LOGIN).unwrap().trashed().is_none());
     click(&mut harness, "Try again");
     assert!(!shows(&harness, "Try again"));
@@ -784,14 +773,14 @@ fn a_failed_save_never_loses_the_way_in() {
     type_into(&mut harness, "Current master password", PASSWORD);
     type_into(&mut harness, "New master password", OTHER_PASSWORD);
     type_into(&mut harness, "New master password again", OTHER_PASSWORD);
-    let_saves_fail(dir.path(), true);
+    common::let_saves_fail(dir.path(), true);
     harness
         .get_by_role_and_label(Role::Button, "Change master password")
         .click();
     settle(&mut harness);
     assert!(!shows(&harness, messages::PASSWORD_CHANGED));
     assert!(shows(&harness, messages::PASSWORD_CHANGE_FAILED));
-    let_saves_fail(dir.path(), false);
+    common::let_saves_fail(dir.path(), false);
     assert!(session(dir.path(), PASSWORD).is_ok(), "the old one works");
 }
 
@@ -800,12 +789,12 @@ fn a_retry_never_touches_an_open_form() {
     let dir = tempfile::tempdir().unwrap();
     let (mut harness, _clock, _fake) = open(dir.path());
     click(&mut harness, LOGIN);
-    let_saves_fail(dir.path(), true);
+    common::let_saves_fail(dir.path(), true);
     click(&mut harness, "Move to Trash");
     change_title(&mut harness, NOTE);
     click(&mut harness, "Try again");
     assert!(shows(&harness, "Edit secure note"), "still failing");
-    let_saves_fail(dir.path(), false);
+    common::let_saves_fail(dir.path(), false);
     click(&mut harness, "Try again");
     assert!(shows(&harness, "Edit secure note"), "and once it works");
     click(&mut harness, "Save");

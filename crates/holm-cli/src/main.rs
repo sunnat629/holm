@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use holm_cli::term::RealTerminal;
 use holm_cli::{Clip, Env};
-use holm_core::clock::SystemClock;
 use holm_crypto::kdf::KdfParams;
 use holm_platform::clipboard::ConcealedClipboard;
+use holm_platform::clock::SystemClock;
 use holm_platform::paths::default_vault_path;
 
 /// Every freed block is zeroed before it goes back to the system, so a secret that was

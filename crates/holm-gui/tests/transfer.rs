@@ -1,9 +1,7 @@
-#![cfg(target_os = "macos")]
 //! The import and export screens, driven headless through the whole app.
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -193,8 +191,12 @@ fn export_writes_0600_file_that_reimports() {
     start_export(&mut harness, &out, PASSWORD);
     click_job(&mut harness, "Export");
     assert!(has_text(&harness, "Export finished"));
-    let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(text.contains("Example Portal"));
     click_button(&mut harness, "Close");
@@ -269,40 +271,6 @@ fn import_enabled_when_duplicates_outnumber_new_rows() {
     assert!(has_text(&harness, "4 skipped as duplicates."));
 }
 
-/// Makes the vault folder read-only for a while; restores it on drop.
-struct ReadOnly(PathBuf);
-
-impl ReadOnly {
-    fn new(dir: &Path) -> Option<ReadOnly> {
-        let folder = dir.join("Holm");
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let guard = ReadOnly(folder);
-        let probe = guard.0.join("root-probe");
-        match std::fs::File::create(&probe) {
-            Ok(file) => {
-                drop(file);
-                std::fs::remove_file(probe).unwrap();
-                eprintln!("SKIP: running as root");
-                None
-            }
-            Err(error) => {
-                assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-                Some(guard)
-            }
-        }
-    }
-
-    fn restore(&self) {
-        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-}
-
-impl Drop for ReadOnly {
-    fn drop(&mut self) {
-        self.restore();
-    }
-}
-
 #[test]
 fn import_save_failure_keeps_banner_and_rows() {
     let dir = tempfile::tempdir().unwrap();
@@ -311,9 +279,7 @@ fn import_save_failure_keeps_banner_and_rows() {
     click_button(&mut harness, "Import...");
     type_into(&mut harness, "File path", source.to_str().unwrap());
     click_job(&mut harness, "Read file");
-    let Some(guard) = ReadOnly::new(dir.path()) else {
-        return;
-    };
+    common::let_saves_fail(dir.path(), true);
     click_job(&mut harness, "Import these rows");
     // The report is not there; the pane shows the honest text and the banner.
     let _ = harness.get_by_label(messages::IMPORT_UNSAVED);
@@ -324,7 +290,7 @@ fn import_save_failure_keeps_banner_and_rows() {
     assert_eq!(harness.query_all_by_label("Example Portal").count(), 1);
     assert!(button(&harness, "Try again"));
 
-    guard.restore();
+    common::let_saves_fail(dir.path(), false);
     click_job(&mut harness, "Try again");
     assert!(!button(&harness, "Try again"));
     assert_eq!(harness.query_all_by_label("Example Portal").count(), 1);
@@ -492,13 +458,11 @@ fn dirty_before_import_not_reported_as_import() {
     click_button(&mut harness, "Import...");
     type_into(&mut harness, "File path", source.to_str().unwrap());
     click_job(&mut harness, "Read file");
-    let Some(guard) = ReadOnly::new(dir.path()) else {
-        return;
-    };
+    common::let_saves_fail(dir.path(), true);
     click_job(&mut harness, "Import these rows");
     click_button(&mut harness, "Cancel");
     assert!(button(&harness, "Try again"));
-    guard.restore();
+    common::let_saves_fail(dir.path(), false);
 
     // Second import fails before it adds anything: it must not claim rows were added.
     let mut text = std::fs::read_to_string(&source).unwrap();
@@ -549,7 +513,7 @@ fn choose_paints_placeholder_first() {
 #[test]
 fn chosen_path_fills_field() {
     let dir = tempfile::tempdir().unwrap();
-    let dialog = NoDialog::returning(PathBuf::from("/tmp/EXAMPLE-holm-missing.csv"));
+    let dialog = NoDialog::returning(dir.path().join("EXAMPLE-holm-missing.csv"));
     let (mut harness, _clock) = open_with_dialog(dir.path(), |_| Box::new(dialog));
     click_button(&mut harness, "Import...");
     assert!(disabled(&harness, "Read file"));
@@ -744,8 +708,12 @@ fn backup_button_writes_encrypted_copy() {
     start_backup(&mut harness, &out);
     click_job(&mut harness, "Back up");
     let _ = harness.get_by_label(messages::BACKUP_DONE);
-    let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     // The copy opens with the same master password and holds the same items.
     let original = open_backup(&common::vault_path(dir.path()));
     let copy = open_backup(&out);

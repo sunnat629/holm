@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The toolbar's "New" menu: a create form for each item kind. Driven headless on a
 //! fresh vault. Every secret here is fake and contains `EXAMPLE`.
 

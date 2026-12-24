@@ -3,13 +3,13 @@
 //!
 //! egui's clipboard is off (eframe's `clipboard` feature and
 //! `NativeOptions::clipboard_shortcuts` are both off), so egui never turns Cmd+C, X or V
-//! into copy, cut or paste on its own, and the app never calls `ctx.copy_text`. The
+//! (Ctrl on Windows and Linux) into copy, cut or paste on its own, and the app never calls `ctx.copy_text`. The
 //! Copy button calls [`SecretClipboard::set_secret`]; Cmd+V reads
 //! [`SecretClipboard::get_text`], straight into a [`SecretInput`] for a secret field
 //! ([`paste_into`]) or as an injected `egui::Event::Paste` for a plain field
 //! (`HolmApp`'s `raw_input_hook`).
 //!
-//! The trait is the seam for tests: [`SystemClipboard`] talks to the macOS pasteboard
+//! The trait is the seam for tests: [`SystemClipboard`] talks to the system clipboard
 //! through holm-platform's concealed clipboard, and tests use a fake. Nothing here logs or formats a clipboard
 //! value: `Debug` shows no text and errors carry no library message.
 
@@ -30,7 +30,7 @@ pub trait SecretClipboard: Clip {
     fn get_text(&mut self) -> Option<Zeroizing<String>>;
 }
 
-/// The system clipboard (the macOS general pasteboard), through holm-platform's
+/// The system clipboard, through holm-platform's
 /// concealed clipboard. It is opened on first use, not at start-up, and kept open after
 /// that.
 pub struct SystemClipboard {

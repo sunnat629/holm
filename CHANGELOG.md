@@ -7,6 +7,14 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- Holm runs on Windows and Linux, the window and the `holm` command both. That covers
+  password entry without echo, owner-only files, clipboard clearing, keeping copied passwords
+  out of clipboard history, native file dialogs, and locking on minimise, sleep and screen
+  lock. It is new there: try it with a test vault first. See the README for how to build it
+  and for what differs per system.
+- For contributors: `scripts/ci-local.sh` checks Linux, Windows and Mac code on one Linux
+  machine, with no GitHub Actions. `scripts/ci-setup-linux.sh` installs what it needs.
+- `scripts/install-linux.sh` builds Holm and adds it to the app menu, for one user.
 - A menu on the left: all items, favourites, each kind of item, Trash, the password
   generator, Settings and Lock.
 - Typed changes are never lost by a click. Leaving a form with unsaved changes asks whether
@@ -32,10 +40,16 @@ All notable changes are listed here. The format follows
 - Import, Export and Back up moved from the toolbar to Settings.
 - The whole card in the list can be clicked, not only its title.
 
+### Security
+
+- Updated `rustix`, `serde_json` (tests only), `serde`, `pin-project-lite`, `async-executor`
+  and `clipboard-win` for published advisories and withdrawn versions. The libsodium
+  cross-check moved to a version without the old `zip` advisories.
+
 ### Fixed
 
-- The workspace builds on Windows and Linux again. `holm-gui` failed to compile there,
-  because its message table used a module that was built on macOS only.
+- In `holm shell` on Windows a backslash in a path is an ordinary character. Before, it was
+  dropped and the path was wrong.
 - A change of an item and its custom fields is one save. Before, a disk error could keep the
   item and lose the fields.
 - An open form with typed changes survives a failed retry, Empty Trash and a refused save.

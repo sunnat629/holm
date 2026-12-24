@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! Custom fields in the whole app: the detail rows, reveal, copy and its clear, the
 //! label suggestions in the login form, a login edit that keeps the fields, dates, and
 //! the "Edit fields" editor on a non-login item. Driven headless on a vault seeded

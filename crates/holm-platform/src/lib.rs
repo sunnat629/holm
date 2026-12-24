@@ -4,23 +4,25 @@
 //! [`paths`], where the vault lives by default, [`lock`], one Holm at a time per
 //! vault folder, and [`private_file`], the owner-only export file and the capped read
 //! of an import file. [`transfer`] is the one import and export flow shared by the CLI
-//! and the GUI. All five use the standard library only. On macOS the optional
-//! `gui-window` feature adds `window`: the window's minimised state and the sleep, screen
-//! lock and logout events, from AppKit. The
-//! optional `tty` feature (holm-cli) adds [`tty`]: the no-echo password prompt on the
-//! controlling terminal, through rustix's safe termios API. The optional `clipboard`
-//! feature (holm-cli, holm-gui) adds [`clipboard`]: the macOS pasteboard, with every copy marked
-//! concealed, through arboard's safe API. [`clip_clear`] is the one clear rule shared by
+//! and the GUI. All five use the standard library only. The optional
+//! `gui-window` feature adds `window`: the window's minimised state, the local time offset
+//! and the sleep and screen lock events, from AppKit on macOS, D-Bus on Linux and the
+//! session state on Windows. [`clock`] is the real clock, which leaves sleep out on every
+//! system. The optional `tty` feature (holm-cli) adds [`tty`]: the no-echo password prompt
+//! on the controlling terminal or the Windows console. The optional `clipboard`
+//! feature (holm-cli, holm-gui) adds [`clipboard`]: the system clipboard, with every copy
+//! marked for clipboard history tools to leave out, through arboard's safe API. [`clip_clear`] is the one clear rule shared by
 //! the CLI, the shell and the GUI, behind a small `Clip` trait so tests use a fake.
 //! [`prefs`] keeps device preferences that are not part of a vault, and [`capture`] hides
-//! the app's windows from screenshots and screen sharing (macOS with `gui-window`; elsewhere it
-//! reports `Unsupported`). [`hardening`] turns off core dumps at process start so a crash
+//! the app's windows from screenshots and screen sharing (macOS and Windows with
+//! `gui-window`; elsewhere it reports `Unsupported`). [`hardening`] turns off core dumps at process start so a crash
 //! cannot write secrets to disk. [`zeroing_alloc`] is a global allocator that wipes every
 //! block before it is freed.
 
 // `unsafe` is denied crate-wide in every build. Every other module carries its own
-// `#![forbid(unsafe_code)]`. `window` (macOS with `gui-window`) and `zeroing_alloc` are
-// the only modules that allow it, each block with a `// SAFETY:` comment.
+// `#![forbid(unsafe_code)]`. The only modules that allow it are `zeroing_alloc`,
+// `window` on macOS and Linux (with `gui-window`) and `win32` (Windows), each block with a
+// `// SAFETY:` comment.
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -28,6 +30,7 @@ pub mod capture;
 pub mod clip_clear;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
+pub mod clock;
 pub mod fs_store;
 pub mod hardening;
 pub mod lock;
@@ -37,7 +40,11 @@ pub mod private_file;
 pub mod transfer;
 #[cfg(feature = "tty")]
 pub mod tty;
-#[cfg(all(feature = "gui-window", target_os = "macos"))]
+#[cfg(windows)]
+pub mod win32;
+#[cfg(feature = "gui-window")]
+#[cfg_attr(windows, path = "window_windows.rs")]
+#[cfg_attr(all(unix, not(target_os = "macos")), path = "window_linux.rs")]
 pub mod window;
 pub mod zeroing_alloc;
 

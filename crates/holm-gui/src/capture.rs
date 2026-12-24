@@ -1,8 +1,8 @@
 //! Hiding Holm's windows from screenshots and screen sharing, behind a trait so the app
 //! and its tests never call the OS.
 //!
-//! The real control is a thin call into `holm_platform::capture`, where the AppKit work
-//! lives. Everything runs on the main thread, as the egui frame does.
+//! The real control is a thin call into `holm_platform::capture`, where the OS calls
+//! live. Everything runs on the main thread, as the egui frame does.
 
 use holm_platform::capture::{self, CaptureError};
 
@@ -20,7 +20,7 @@ pub trait CaptureControl {
     fn apply(&mut self, enabled: bool) -> Result<(), CaptureError>;
 }
 
-/// The real control, through AppKit's `NSWindow.sharingType`.
+/// The real control, for macOS and Windows. Linux has no such setting.
 #[derive(Debug, Default)]
 pub struct SystemCapture;
 

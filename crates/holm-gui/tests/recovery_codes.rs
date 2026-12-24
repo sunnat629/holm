@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! Recovery codes in the whole app: a field of that kind added in the login form, the
 //! "{left} of {total} left" line, marking a code used, and copying one code. Driven
 //! headless on a fresh vault. Every secret here is fake and contains `EXAMPLE`.

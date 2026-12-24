@@ -50,8 +50,13 @@ pub const UNLOCK_FAILED: &str = "Holm couldn't open this vault.";
 /// [`throttle_line`] instead whenever it can.
 pub const TOO_MANY_TRIES: &str = "Too many tries. Wait a moment and try again.";
 
-/// The vault folder (or a write into it) is open to other users.
-pub const DIR_PERMISSIONS: &str = "Holm can't save here because other users can change this folder. Fix the folder's permissions and try again.";
+/// The vault folder (or a write into it) was refused: on Unix, because it is open to other
+/// users. Windows refuses for other reasons, so its line names those.
+pub const DIR_PERMISSIONS: &str = if cfg!(windows) {
+    "Holm can't save here. Another program, such as a virus scanner, may be using the file, or your account can't change this folder. Try again."
+} else {
+    "Holm can't save here because other users can change this folder. Fix the folder's permissions and try again."
+};
 /// The vault folder could not be made or used, for any other reason.
 pub const DIR_ERROR: &str = "Holm couldn't use the folder for its vault. Check that the folder exists and is a normal folder.";
 /// Another Holm holds the vault folder's lock.
@@ -212,7 +217,7 @@ pub const PHRASE_FAILED: &str = "Holm couldn't show this phrase.";
 pub const PHRASE_WRONG_PASSWORD: &str = "That isn't the master password. The phrase stays hidden.";
 /// The unlock screen's line after a lock on sleep, screen lock or logout.
 pub const LOCKED_SLEEP: &str =
-    "Holm locked because the Mac slept, the screen locked or you logged out.";
+    "Holm locked because the computer slept, the screen locked or you logged out.";
 
 /// Label of the list chip that keeps items whose soonest reminder is within the
 /// expiring window, or already past. A chip label, so it has no full stop.
@@ -508,7 +513,7 @@ pub enum LockReason {
     Idle,
     /// The window was minimised.
     Minimised,
-    /// The Mac slept, its screens slept, the screen locked, or the user session went
+    /// The computer slept, its screens slept, the screen locked, or the user session went
     /// inactive (fast user switching or logout).
     Sleep,
 }
@@ -1069,7 +1074,7 @@ mod tests {
         );
         assert_eq!(
             lock_line(&note(LockReason::Sleep, true), five),
-            "Holm locked because the Mac slept, the screen locked or you logged out. \
+            "Holm locked because the computer slept, the screen locked or you logged out. \
              Unsaved changes were discarded."
         );
     }

@@ -4,7 +4,7 @@
 //!
 //! The fake terminal answers from a queue of steps. A `Deadline` step moves the fake
 //! clock forward and answers `Ok(None)`, as the real terminal does when the prompt's
-//! deadline passes before Enter. A `Sleep` step moves only the wall clock (the Mac
+//! deadline passes before Enter. A `Sleep` step moves only the wall clock (the computer
 //! slept, so the monotonic clock stood still), then asks the prompt's interrupt once,
 //! as the real terminal does on its next 0.1 s poll.
 
@@ -38,7 +38,8 @@ const WRONG: &str = "That password didn't open this vault.";
 const PROMPT: &str = "holm> ";
 const LOCKED_PROMPT: &str = "holm (locked)> ";
 const SLEEP_LOCKED: &str = "Locked because the computer slept.";
-const USER_LOCKED: &str = "Locked because the Mac switched to another user or the login window.";
+const USER_LOCKED: &str =
+    "Locked because another user or the sign-in screen took over the computer.";
 
 /// A clock the test moves by hand. Clones share the same time, so the shell and its
 /// session see one clock.
@@ -315,7 +316,7 @@ fn shell_env_console(
     }
 }
 
-/// A step that hands the Mac's screen to `uid` (None: the owner can't be read).
+/// A step that hands the screen to `uid` (None: the owner can't be read).
 fn console_to(console: &Rc<Cell<Option<u32>>>, uid: Option<u32>) -> Step {
     let console = Rc::clone(console);
     Step::Run(Box::new(move || console.set(uid)))
@@ -393,13 +394,20 @@ fn tokenize_quotes_and_escapes() {
         ["add", "login", "--title", "My Mail"]
     );
     assert_eq!(words("'a b'\"c d\"e"), ["a bc de"]);
-    assert_eq!(words(r"a\ b c"), ["a b", "c"]);
-    assert_eq!(words(r#""say \"hi\"""#), [r#"say "hi""#]);
     assert_eq!(words(r"'x\y'"), [r"x\y"]);
-    assert_eq!(words(r#"it\'s "a\\b""#), ["it's", r"a\b"]);
+    // On Windows a backslash is an ordinary character (it separates folders).
+    #[cfg(not(windows))]
+    {
+        assert_eq!(words(r"a\ b c"), ["a b", "c"]);
+        assert_eq!(words(r#""say \"hi\"""#), [r#"say "hi""#]);
+        assert_eq!(words(r#"it\'s "a\\b""#), ["it's", r"a\b"]);
+        for bad in [r"abc\", r#""abc\"#] {
+            assert!(tokenize(bad).is_err(), "{bad} should be refused");
+        }
+    }
     assert_eq!(words("--title \"\""), ["--title", ""]);
     assert_eq!(words("café 'naïve ü'"), ["café", "naïve ü"]);
-    for bad in ["\"abc", "'abc", "a 'b c", r"abc\", r#""abc\"#] {
+    for bad in ["\"abc", "'abc", "a 'b c"] {
         assert!(tokenize(bad).is_err(), "{bad} should be refused");
     }
 }
@@ -555,7 +563,7 @@ fn a_line_typed_after_the_idle_time_does_not_run() {
         &clock,
         vec![
             t(PW),
-            // The idle time passes (for example while the Mac slept) and then a
+            // The idle time passes (for example while the computer slept) and then a
             // command arrives before the deadline fired.
             Step::Run(Box::new(move || later.advance(301))),
             t("list"),

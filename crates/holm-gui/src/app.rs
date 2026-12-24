@@ -53,7 +53,7 @@ const WORKER_POLL: Duration = Duration::from_millis(200);
 const IDLE_WARNING: Duration = Duration::from_secs(30);
 /// How often an open vault's frame runs without input: the idle check and countdowns.
 const OPEN_TICK: Duration = Duration::from_secs(1);
-/// The lock shortcut, Cmd+L.
+/// The lock shortcut: Cmd+L on a Mac, Ctrl+L elsewhere.
 const LOCK_SHORTCUT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::L);
 
@@ -83,29 +83,30 @@ pub struct AppConfig {
 
 /// Where the app learns whether its window is minimised. eframe's own
 /// `ViewportInfo::minimized` is read on macOS only when the window is created, so it
-/// never changes when the user minimises; eframe's `logic` passes [`AppKitWindow`],
+/// never changes when the user minimises; eframe's `logic` passes [`NativeWindow`],
 /// and tests pass a fake.
 pub trait WindowState {
     /// `Some(true)` when the window is minimised, `None` when that is unknown.
     fn minimised(&self) -> Option<bool>;
 
-    /// True when the Mac slept, its screens slept, the screen locked or the session
+    /// True when the computer slept, its screens slept, the screen locked or the session
     /// went inactive since the last frame. Read once per frame.
     fn os_lock_event(&self) -> bool {
         false
     }
 }
 
-/// The real window, asked through AppKit (`NSWindow.isMiniaturized`), with the OS lock
+/// The real window, asked through AppKit on macOS (`NSWindow.isMiniaturized`; elsewhere
+/// the answer is "unknown", and egui's own state is right there), with the OS lock
 /// event already read from [`LockEvents`] for this frame.
-pub struct AppKitWindow<'a> {
+pub struct NativeWindow<'a> {
     /// The eframe frame, for the window handle.
     pub frame: &'a eframe::Frame,
     /// Whether [`LockEvents::take`] reported an event this frame.
     pub os_lock_event: bool,
 }
 
-impl WindowState for AppKitWindow<'_> {
+impl WindowState for NativeWindow<'_> {
     fn minimised(&self) -> Option<bool> {
         holm_platform::window::is_minimised(self.frame)
     }
@@ -170,7 +171,7 @@ pub struct HolmApp {
     lock_line: Option<String>,
     /// The OS sleep, screen lock and logout observers; `None` in tests.
     lock_events: Option<LockEvents>,
-    /// Both UI clocks as of the last frame, to see that the Mac slept since.
+    /// Both UI clocks as of the last frame, to see that the computer slept since.
     sleep_watch: SleepWatch,
     /// The open vault's `lock_on_sleep`, as last read, for frames where the session
     /// is on the worker. On until a vault says otherwise.
@@ -462,7 +463,7 @@ impl HolmApp {
     /// Per-frame work before drawing. eframe runs it even while the window is hidden,
     /// so the idle lock never waits for a drawn frame. With the vault open it locks at
     /// once, in this order: when `window` says it is minimised (eframe's own field only
-    /// when `window` does not know); when the Mac slept, the screen locked or the
+    /// when `window` does not know); when the computer slept, the screen locked or the
     /// session went inactive (an OS event from `window`, or the wall clock gaining on
     /// the monotonic clock) and the vault's `lock_on_sleep` is on; or when the
     /// session's idle timer has run out. Otherwise it asks for a frame every second. It
@@ -539,7 +540,7 @@ impl HolmApp {
             None => {}
             Some(Ok(done)) => {
                 self.finish(done);
-                // The Mac slept while the job ran: lock before the vault is drawn, if
+                // The computer slept while the job ran: lock before the vault is drawn, if
                 // the vault (now readable again) still asks for it.
                 if core::mem::take(&mut self.slept_while_working) {
                     let on = self
@@ -660,7 +661,7 @@ impl HolmApp {
             // The UTC day for the list badges, from the same wall time the session's
             // clock gives `search`, so the badge and the Expiring chip agree.
             view.set_today(from_unix_secs(self.ui_clock.now_unix().0));
-            // Wall time and the Mac's zone offset, for the cards' updated time only.
+            // Wall time and the local zone offset, for the cards' updated time only.
             view.set_clock(
                 self.ui_clock.now_unix(),
                 holm_platform::window::utc_offset_secs(),
@@ -1028,7 +1029,7 @@ impl eframe::App for HolmApp {
         let os_lock_event = self.lock_events.as_ref().is_some_and(LockEvents::take);
         self.tick(
             ctx,
-            &AppKitWindow {
+            &NativeWindow {
                 frame,
                 os_lock_event,
             },

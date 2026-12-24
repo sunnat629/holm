@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The GUI clears a copied password after the vault's clipboard time, on lock and on
 //! quit, and only when the clipboard still holds Holm's value. Headless, with a fake
 //! clipboard and a clock the test moves by hand.

@@ -209,17 +209,22 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Opens `path` for writing only if it does not exist yet, mode 0600 on Unix.
-/// `create_new` also refuses a symlink at `path`, so nothing is followed.
+/// Opens `path` for writing only if it does not exist yet, for its owner only: mode 0600 on
+/// Unix, an access list with only this user and the system on Windows. `create_new` also
+/// refuses a symlink at `path`, so nothing is followed.
 pub(crate) fn create_exclusive(path: &Path) -> Result<File, StoreError> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    let opened = {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path).map_err(|e| match e.kind() {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    };
+    #[cfg(windows)]
+    let opened = crate::win32::create_new_owner_only(path);
+    opened.map_err(|e| match e.kind() {
         ErrorKind::AlreadyExists => StoreError::AlreadyExists,
         _ => io_err(&e),
     })
@@ -353,8 +358,8 @@ impl FsStore {
         Ok(())
     }
 
-    /// Syncs the directory so a rename or new link is on disk. On Unix only;
-    /// elsewhere there is no portable way, and this does nothing.
+    /// Syncs the directory so a rename or new link is on disk. On Unix only: Windows has
+    /// no such call, and [`rename_over`] and [`publish_new`] wait for the disk themselves.
     ///
     /// A volume that cannot sync a directory (see [`dir_sync_unsupported`]) counts
     /// as success (Security decision, durable writes). Any other error fails.
@@ -382,6 +387,23 @@ impl FsStore {
         self.emit(SaveStep::TempSynced);
         Ok(())
     }
+}
+
+/// Renames `temp` over `path`, replacing it in one step.
+fn rename_over(temp: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return fs::rename(temp, path);
+    #[cfg(windows)]
+    return crate::win32::move_durable(temp, path, true);
+}
+
+/// Gives the finished file `temp` the name `path`, only if nothing has that name. The
+/// caller removes `temp` afterwards; on Windows it is already gone.
+fn publish_new(temp: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return fs::hard_link(temp, path);
+    #[cfg(windows)]
+    return crate::win32::move_durable(temp, path, false);
 }
 
 /// Reads the whole regular file at `path`, capped at [`MAX_FILE_LEN`]. A symlink or
@@ -457,7 +479,7 @@ impl VaultStore for FsStore {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
-        if let Err(e) = fs::rename(&temp, &self.path) {
+        if let Err(e) = rename_over(&temp, &self.path) {
             let _ = fs::remove_file(&temp);
             return Err(io_err(&e));
         }
@@ -501,7 +523,7 @@ impl VaultStore for FsStore {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
-        let linked = fs::hard_link(&temp, &self.path);
+        let linked = publish_new(&temp, &self.path);
         // A temp that cannot be removed is harmless: it matches the temp pattern,
         // so the next unlock removes it.
         let _ = fs::remove_file(&temp);
@@ -562,7 +584,7 @@ impl VaultStore for FsStore {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
-        let linked = fs::hard_link(&temp, &target);
+        let linked = publish_new(&temp, &target);
         let _ = fs::remove_file(&temp);
         match linked {
             Ok(()) => {}

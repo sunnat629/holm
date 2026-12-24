@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! Shared helpers for the `holm-gui` integration tests: a fake clock, a fake
 //! clipboard, an app on a temporary vault path, a kittest harness and a step-until
 //! loop.
@@ -57,8 +56,8 @@ impl TestClock {
         self.unix_secs.fetch_add(secs, Ordering::SeqCst);
     }
 
-    /// Moves only the wall clock forward by `by`, as a sleep does: on macOS the
-    /// monotonic clock stops while the Mac sleeps.
+    /// Moves only the wall clock forward by `by`, as a sleep does: the
+    /// monotonic clock stops while the computer sleeps.
     pub fn sleep(&self, by: Duration) {
         let secs = i64::try_from(by.as_secs()).unwrap();
         self.unix_secs.fetch_add(secs, Ordering::SeqCst);
@@ -364,4 +363,31 @@ pub fn open_settings(harness: &mut egui_kittest::Harness<'static, holm_gui::app:
     harness.get_by_label("Settings").click();
     harness.run();
     let _ = harness.get_by_label("Change master password\u{2026}");
+}
+
+/// Makes every write of the vault under `dir` fail as "permission denied", or lets it work
+/// again. On Unix the folder is opened to other users, which Holm refuses; on Windows the
+/// vault file is marked read-only, so it can't be replaced.
+#[cfg_attr(
+    windows,
+    allow(
+        clippy::permissions_set_readonly_false,
+        reason = "on Windows it clears the read-only mark only"
+    )
+)]
+pub fn let_saves_fail(dir: &Path, fail: bool) {
+    let vault = vault_path(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if fail { 0o777 } else { 0o700 };
+        let folder = vault.parent().unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let mut permissions = std::fs::metadata(&vault).unwrap().permissions();
+        permissions.set_readonly(fail);
+        std::fs::set_permissions(&vault, permissions).unwrap();
+    }
 }

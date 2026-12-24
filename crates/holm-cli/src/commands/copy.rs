@@ -188,7 +188,7 @@ pub fn copy_and_wait(
         (wait + Duration::from_millis(500)).as_secs()
     );
     // The wait also ends when the clear is due on either clock: `until` is monotonic,
-    // and a Mac asleep stops that clock, so after a wake only the wall clock shows
+    // and a sleeping computer stops that clock, so after a wake only the wall clock shows
     // that the time has passed.
     let due = || pending.is_due(clock);
     let waited = term.wait_for_key_interruptible(until, Some(&due));

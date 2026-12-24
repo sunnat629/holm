@@ -6,7 +6,7 @@ publish = false
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Holm desktop app (macOS for now), built on egui"
+description = "Holm desktop app for macOS, Windows and Linux, built on egui"
 
 [[bin]]
 name = "holm-gui"
@@ -26,20 +26,23 @@ dev-unlock = []
 [dependencies]
 holm-core.workspace = true
 holm-crypto.workspace = true
-holm-platform = { workspace = true, features = ["gui-window"] }
+holm-platform = { workspace = true, features = ["gui-window", "clipboard"] }
 zeroize.workspace = true
-
-# The GUI stack is built on macOS only. Linux and Windows compile an empty library and
-# a binary that says the window is macOS-only for now (Phase 3).
-[target.'cfg(target_os = "macos")'.dependencies]
 eframe.workspace = true
-holm-platform = { workspace = true, features = ["clipboard"] }
-rfd.workspace = true
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-egui_kittest.workspace = true
+# Named only to switch on X11 (see the note in the workspace Cargo.toml); no Holm code
+# calls winit or glutin.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+winit.workspace = true
+glutin.workspace = true
+glutin-winit.workspace = true
+rfd = { workspace = true, features = ["xdg-portal"] }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+rfd.workspace = true
 
 [dev-dependencies]
 holm-gui = { path = ".", features = ["test-hooks"] }
+egui_kittest.workspace = true
 tempfile.workspace = true
 static_assertions.workspace = true

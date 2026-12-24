@@ -1,14 +1,18 @@
 #![forbid(unsafe_code)]
 //! Where the vault lives by default, and the folder that holds it.
 //!
-//! On macOS the vault is `~/Library/Application Support/Holm/holm.vault` (spec §8.0).
-//! Other operating systems have no default path in Phase 3: the GUI runs on macOS only.
+//! - macOS: `~/Library/Application Support/Holm/holm.vault` (spec §8.0);
+//! - Windows: `%LOCALAPPDATA%\Holm\holm.vault`, which is not copied to other computers
+//!   the way `%APPDATA%` can be in a company network;
+//! - Linux: `~/.local/share/Holm/holm.vault`, or under `XDG_DATA_HOME` if that is set.
 //!
 //! Rules kept here:
-//! - the home directory comes from `HOME` and must be an absolute path, never a
+//! - the folder comes from the environment and must be an absolute path, never a
 //!   relative or empty one (which would put the vault under the current directory);
 //! - [`ensure_vault_dir`] creates only the last folder (`Holm`), owner-only (0700 on
-//!   Unix), never a whole chain of parents;
+//!   Unix, an access list with only this user and the system on Windows), never a whole
+//!   chain of parents. The one exception is the default path on Linux, where a new user
+//!   may not have `~/.local/share` yet;
 //! - an existing folder must be a real directory (a symlink is refused, never
 //!   followed) and, on Unix, must not be group or world writable; Holm never
 //!   changes its mode;
@@ -21,49 +25,59 @@ use std::path::{Path, PathBuf};
 
 use holm_core::store::StoreError;
 
-/// The folder under `~/Library/Application Support` that holds Holm's files.
+/// The folder that holds Holm's files, inside the system's folder for app data.
 pub const APP_DIR_NAME: &str = "Holm";
 
 /// The vault's file name inside [`APP_DIR_NAME`].
 pub const VAULT_FILE_NAME: &str = "holm.vault";
 
-/// The default vault path under the home directory `home`:
-/// `<home>/Library/Application Support/Holm/holm.vault`.
-#[must_use]
-pub fn vault_path_under(home: &Path) -> PathBuf {
-    home.join("Library")
-        .join("Application Support")
-        .join(APP_DIR_NAME)
-        .join(VAULT_FILE_NAME)
+/// The operating systems whose default folder differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Os {
+    Mac,
+    Windows,
+    Linux,
 }
 
-/// The default vault path for this user, or `None` if there is none.
-///
-/// On macOS it is [`vault_path_under`] the `HOME` directory; `None` if `HOME` is
-/// unset, empty or not an absolute path. Every other OS returns `None` in Phase 3.
+/// The system this build is for. Any other Unix follows the Linux rule.
+const HERE: Os = if cfg!(target_os = "macos") {
+    Os::Mac
+} else if cfg!(windows) {
+    Os::Windows
+} else {
+    Os::Linux
+};
+
+/// The default vault path for this user, or `None` if the environment does not name an
+/// absolute folder for it.
 #[must_use]
 pub fn default_vault_path() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        from_home(std::env::var_os("HOME"))
-    } else {
-        None
-    }
+    data_dir(HERE, |name| std::env::var_os(name))
+        .map(|dir| dir.join(APP_DIR_NAME).join(VAULT_FILE_NAME))
 }
 
-/// [`vault_path_under`] `home`, or `None` if `home` is missing, empty or relative.
-fn from_home(home: Option<OsString>) -> Option<PathBuf> {
-    let home = PathBuf::from(home?);
-    if home.as_os_str().is_empty() || !home.is_absolute() {
-        return None;
+/// The system's folder for app data. `var` reads an environment variable.
+fn data_dir(os: Os, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        var(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    match os {
+        Os::Mac => absolute("HOME").map(|h| h.join("Library").join("Application Support")),
+        Os::Windows => absolute("LOCALAPPDATA"),
+        // The XDG rules say to ignore a relative `XDG_DATA_HOME`.
+        Os::Linux => absolute("XDG_DATA_HOME")
+            .or_else(|| absolute("HOME").map(|h| h.join(".local").join("share"))),
     }
-    Some(vault_path_under(&home))
 }
 
 /// Makes sure the folder that holds `vault_path` exists and is safe to use.
 ///
-/// A missing folder is created on its own (its parent must already exist), with mode
-/// 0700 on Unix. An existing one must be a real directory, and on Unix none of the
-/// group or world write bits (`0o022`) may be set; Holm never changes its mode.
+/// A missing folder is created on its own (its parent must already exist, except for the
+/// default path on Linux), with mode 0700 on Unix and an owner-only access list on
+/// Windows. An existing one must be a real directory, and on Unix none of the group or
+/// world write bits (`0o022`) may be set; Holm never changes its mode.
 /// Calling this again on a good folder is fine.
 ///
 /// # Errors
@@ -83,7 +97,7 @@ pub fn ensure_vault_dir(vault_path: &Path) -> Result<(), StoreError> {
     };
     match fs::symlink_metadata(dir) {
         Ok(meta) => check_existing_dir(&meta),
-        Err(e) if e.kind() == ErrorKind::NotFound => match create_owner_only_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => match create_vault_dir(vault_path, dir) {
             Ok(()) => Ok(()),
             // Something appeared between the check and the create: check it instead.
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -111,54 +125,104 @@ fn check_existing_dir(meta: &fs::Metadata) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Creates `dir` only (not its parents), mode 0700 on Unix.
-fn create_owner_only_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(false);
-    #[cfg(unix)]
+/// Creates `dir`, and for the default path on Linux its missing parents too.
+fn create_vault_dir(vault_path: &Path, dir: &Path) -> std::io::Result<()> {
+    if HERE == Os::Linux
+        && default_vault_path().as_deref() == Some(vault_path)
+        && let Some(parent) = dir.parent()
     {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        create_owner_only_dir(parent, true)?;
     }
-    builder.create(dir)
+    create_owner_only_dir(dir, false)
+}
+
+/// Creates `dir`, owner-only. With `parents`, any missing folder above it too, and a
+/// folder that is already there is fine.
+#[cfg(unix)]
+fn create_owner_only_dir(dir: &Path, parents: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(parents)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// Creates `dir` only, with an access list that names this user and the system.
+#[cfg(windows)]
+fn create_owner_only_dir(dir: &Path, _parents: bool) -> std::io::Result<()> {
+    crate::win32::create_dir_owner_only(dir)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// An absolute path on the system that runs the tests.
+    fn root() -> &'static str {
+        if cfg!(windows) { "C:\\base" } else { "/base" }
+    }
+
+    /// [`data_dir`] with only these variables set.
+    fn with(os: Os, vars: &[(&str, &str)]) -> Option<PathBuf> {
+        data_dir(os, |name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| OsString::from(v))
+        })
+    }
+
     #[test]
-    fn vault_path_under_is_app_support() {
+    fn each_system_has_its_own_folder() {
+        let base = Path::new(root());
         assert_eq!(
-            vault_path_under(Path::new("/Users/example")),
-            PathBuf::from("/Users/example/Library/Application Support/Holm/holm.vault")
+            with(Os::Mac, &[("HOME", root())]),
+            Some(base.join("Library").join("Application Support"))
+        );
+        assert_eq!(
+            with(Os::Windows, &[("LOCALAPPDATA", root()), ("HOME", root())]),
+            Some(base.to_path_buf())
+        );
+        assert_eq!(
+            with(Os::Linux, &[("HOME", root())]),
+            Some(base.join(".local").join("share"))
+        );
+        assert_eq!(
+            with(Os::Linux, &[("HOME", "x"), ("XDG_DATA_HOME", root())]),
+            Some(base.to_path_buf())
+        );
+        assert_eq!(
+            with(Os::Linux, &[("HOME", root()), ("XDG_DATA_HOME", "x")]),
+            Some(base.join(".local").join("share")),
+            "a relative XDG_DATA_HOME is ignored"
         );
     }
 
     #[test]
-    fn relative_or_empty_home_is_none() {
-        assert_eq!(from_home(None), None);
-        assert_eq!(from_home(Some(OsString::new())), None);
-        assert_eq!(from_home(Some(OsString::from("relative/home"))), None);
-        assert_eq!(from_home(Some(OsString::from("."))), None);
-        let home = if cfg!(windows) {
-            "C:\\Users\\example"
-        } else {
-            "/Users/example"
-        };
-        assert_eq!(
-            from_home(Some(OsString::from(home))),
-            Some(vault_path_under(Path::new(home)))
-        );
-    }
-
-    #[test]
-    fn default_path_is_macos_only() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(default_vault_path(), from_home(std::env::var_os("HOME")));
-        } else {
-            assert_eq!(default_vault_path(), None);
+    fn missing_empty_or_relative_folders_are_none() {
+        for os in [Os::Mac, Os::Windows, Os::Linux] {
+            assert_eq!(with(os, &[]), None);
+            for bad in ["", ".", "relative/home"] {
+                let vars = [("HOME", bad), ("LOCALAPPDATA", bad), ("XDG_DATA_HOME", bad)];
+                assert_eq!(with(os, &vars), None, "{bad:?}");
+            }
         }
+    }
+
+    #[test]
+    fn default_path_ends_in_holm_holm_vault() {
+        if let Some(path) = default_vault_path() {
+            assert!(path.is_absolute());
+            assert!(path.ends_with(Path::new(APP_DIR_NAME).join(VAULT_FILE_NAME)));
+        }
+    }
+
+    #[test]
+    fn vault_dir_is_created_once() {
+        let parent = tempfile::tempdir().unwrap();
+        let vault = parent.path().join(APP_DIR_NAME).join(VAULT_FILE_NAME);
+        ensure_vault_dir(&vault).unwrap();
+        assert!(parent.path().join(APP_DIR_NAME).is_dir());
+        assert_eq!(ensure_vault_dir(&vault), Ok(()), "a second call is fine");
     }
 
     #[test]

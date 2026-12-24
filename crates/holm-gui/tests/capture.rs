@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The "hide window from screenshots and screen sharing" setting, driven through the
 //! whole app with a fake capture control (the real one needs AppKit's main thread).
 

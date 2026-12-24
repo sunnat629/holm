@@ -16,19 +16,21 @@
 //! as activity.
 //!
 //! The shell also locks when the computer has slept (the vault's `lock_on_sleep`,
-//! on by default). A [`SleepWatch`] notes both clocks; on macOS the monotonic clock
-//! stops during sleep, so a wall clock that gained more than a few seconds on it means
+//! on by default). A [`SleepWatch`] notes both clocks; the monotonic clock
+//! (`holm_platform::clock`) stops during sleep, so a wall clock that gained more than a few seconds on it means
 //! the computer slept. Every prompt that has something to protect (an open vault or a
 //! clipboard value) is given an interrupt that asks the watch about every 0.1 s, so
 //! the lock comes on waking, not at the next Enter. A line typed before the sleep is
 //! wiped and never runs.
 //!
-//! The same interrupt also reads the owner of `/dev/console`, at most once a second.
-//! Fast user switching and the login window hand the console to another user (root
+//! The same interrupt also asks who has the screen, at most once a second: the owner of
+//! `/dev/console` on macOS, and on Windows whether the session is locked or switched
+//! away. (On Linux that file always belongs to root, so nothing changes.) On macOS, fast
+//! user switching and the login window hand the console to another user (root
 //! for the login window), so a new owner locks the shell just as a sleep does. The
 //! owner is noted at shell start and again at each unlock; an owner that can't be
 //! read is no change. The shell has no event loop, so it can't hear a screen lock
-//! (Ctrl-Cmd-Q) that neither sleeps nor switches users; the GUI can
+//! on macOS or Linux that neither sleeps nor switches users; the GUI can
 //! (`docs/CRYPTO.md`).
 //!
 //! Typed lines can hold secrets by mistake, so there is no history, and every line
@@ -87,7 +89,8 @@ const DISCARDED: &str = " Unsaved changes were discarded.";
 /// The lock message after the computer slept.
 const SLEEP_LOCKED: &str = "Locked because the computer slept.";
 /// The lock message after another user (or the login window) took the screen.
-const USER_LOCKED: &str = "Locked because the Mac switched to another user or the login window.";
+const USER_LOCKED: &str =
+    "Locked because another user or the sign-in screen took over the computer.";
 /// A waiting prompt reads `/dev/console`'s owner at most this often.
 const CONSOLE_EVERY: Duration = Duration::from_secs(1);
 /// A deadline is never closer than this, so a clock that lags by a moment can't
@@ -122,7 +125,7 @@ enum Mode {
     Word,
     /// Inside `'…'`: every character is literal, a backslash too.
     Single,
-    /// Inside `"…"`: a backslash takes the next character as it is.
+    /// Inside `"…"`: a backslash takes the next character as it is, except on Windows.
     Double,
 }
 
@@ -130,12 +133,21 @@ enum Mode {
 ///
 /// Whitespace splits words. `'…'` and `"…"` group, and can sit inside a word
 /// (`a'b c'` is one word, `ab c`). Outside single quotes, `\` takes the next
-/// character as it is. Every word is built at its final size in a wiping buffer, so
+/// character as it is, except on Windows, where it is an ordinary character so that a
+/// path such as `C:\Users\me` stays whole. Every word is built at its final size in a wiping buffer, so
 /// no copy of the line is left behind in freed memory.
 ///
 /// # Errors
 /// [`UNCLOSED_QUOTE`] or [`TRAILING_BACKSLASH`].
 pub fn tokenize(line: &str) -> Result<Vec<Zeroizing<String>>, UsageError> {
+    tokenize_with(line, !cfg!(windows))
+}
+
+/// [`tokenize`], with the backslash rule given, so both can be tested on every system.
+fn tokenize_with(
+    line: &str,
+    backslash_escapes: bool,
+) -> Result<Vec<Zeroizing<String>>, UsageError> {
     // All words, end to end, then where each one starts and ends. The buffer never
     // grows past the line's length, so it never moves.
     let mut all = Zeroizing::new(String::with_capacity(line.len()));
@@ -151,7 +163,7 @@ pub fn tokenize(line: &str) -> Result<Vec<Zeroizing<String>>, UsageError> {
         }
         match (mode, c) {
             (Mode::Single, '\'') | (Mode::Double, '"') => mode = Mode::Word,
-            (Mode::Double, '\\') => escaped = true,
+            (Mode::Double, '\\') if backslash_escapes => escaped = true,
             (Mode::Single | Mode::Double, c) => all.push(c),
             (Mode::Gap, c) if c.is_whitespace() => {}
             (Mode::Word, c) if c.is_whitespace() => {
@@ -166,7 +178,7 @@ pub fn tokenize(line: &str) -> Result<Vec<Zeroizing<String>>, UsageError> {
                 match c {
                     '\'' => mode = Mode::Single,
                     '"' => mode = Mode::Double,
-                    '\\' => escaped = true,
+                    '\\' if backslash_escapes => escaped = true,
                     c => all.push(c),
                 }
             }
@@ -1094,6 +1106,20 @@ mod tests {
         assert_eq!(ceil_secs(Duration::from_secs(2)), 2);
         assert_eq!(ceil_secs(Duration::from_millis(1001)), 2);
         assert_eq!(ceil_secs(Duration::ZERO), 0);
+    }
+
+    #[test]
+    fn a_windows_path_keeps_its_backslashes() {
+        let words = |line, escapes| -> Vec<String> {
+            let words = tokenize_with(line, escapes).unwrap();
+            words.iter().map(|w| w.to_string()).collect()
+        };
+        let line = r#"export C:\Users\me\a.csv "D:\My files\" 'E:\x y'"#;
+        assert_eq!(
+            words(line, false),
+            ["export", r"C:\Users\me\a.csv", r"D:\My files\", r"E:\x y"]
+        );
+        assert_eq!(words(r"a\ b", true), ["a b"]);
     }
 
     #[test]

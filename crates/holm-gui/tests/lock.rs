@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! Manual, idle, minimise and sleep lock, driven headless through the whole app.
 //!
 //! The harness runs `tick` then `show` each frame, as eframe runs `logic` then `ui`.
@@ -6,7 +5,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, PoisonError};
@@ -15,7 +13,7 @@ use std::time::Duration;
 use common::{
     FakeClipboard, FakeWindow, PASSWORD, TestClock, harness, harness_with_window, make_vault,
     make_vault_with_auto_lock, make_vault_without_lock_on_sleep, run_until, test_app,
-    test_app_with_clipboard, vault_path,
+    test_app_with_clipboard,
 };
 use eframe::egui::{Event, Id, Key, Modifiers, ViewportId, pos2};
 use egui_kittest::Harness;
@@ -113,33 +111,20 @@ fn add_example(harness: &mut Harness<'static, HolmApp>) {
     harness.run();
 }
 
-/// Opens a vault and leaves the session dirty: the vault folder is opened to other
-/// users, so the add stays in memory and its save fails. Returns the folder, to fix
-/// its mode again.
-fn open_dirty(dir: &Path) -> (Harness<'static, HolmApp>, TestClock, std::path::PathBuf) {
-    let (harness, clock, folder, _window) = open_dirty_in_window(dir);
-    (harness, clock, folder)
+/// Opens a vault and leaves the session dirty: saves are made to fail, so the
+/// add stays in memory. [`common::let_saves_fail`] lets them work again.
+fn open_dirty(dir: &Path) -> (Harness<'static, HolmApp>, TestClock) {
+    let (harness, clock, _window) = open_dirty_in_window(dir);
+    (harness, clock)
 }
 
 /// [`open_dirty`] with a window the test can minimise.
-fn open_dirty_in_window(
-    dir: &Path,
-) -> (
-    Harness<'static, HolmApp>,
-    TestClock,
-    std::path::PathBuf,
-    FakeWindow,
-) {
+fn open_dirty_in_window(dir: &Path) -> (Harness<'static, HolmApp>, TestClock, FakeWindow) {
     let (mut harness, clock, window) = open_in_window(dir);
-    let folder = vault_path(dir).parent().unwrap().to_owned();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+    common::let_saves_fail(dir, true);
     add_example(&mut harness);
     let _ = harness.get_by_label(messages::DIR_PERMISSIONS);
-    (harness, clock, folder, window)
-}
-
-fn private(folder: &Path) {
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (harness, clock, window)
 }
 
 /// How many accessibility nodes carry `needle` in a label, value or description.
@@ -366,7 +351,7 @@ fn unlock_after_lock_sees_item() {
 #[test]
 fn manual_lock_with_unsaved_asks() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut harness, _clock, folder) = open_dirty(dir.path());
+    let (mut harness, _clock) = open_dirty(dir.path());
     harness.get_by_label("Lock").click();
     harness.run();
     let _ = harness.get_by_label(messages::UNSAVED_ON_LOCK);
@@ -380,13 +365,13 @@ fn manual_lock_with_unsaved_asks() {
     harness.run();
     let _ = harness.get_by_label(messages::UNSAVED_ON_LOCK);
     assert!(harness.state().is_unlocked());
-    private(&folder);
+    common::let_saves_fail(dir.path(), false);
 }
 
 #[test]
 fn lock_anyway_discards() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut harness, _clock, folder) = open_dirty(dir.path());
+    let (mut harness, _clock) = open_dirty(dir.path());
     let a = auto_lock(&harness);
 
     // Cancel keeps the vault open, and the change in memory.
@@ -407,7 +392,7 @@ fn lock_anyway_discards() {
     assert_locked(&harness, &expected);
 
     // The change was never written.
-    private(&folder);
+    common::let_saves_fail(dir.path(), false);
     unlock(&mut harness);
     assert!(harness.query_by_label(ROW_TITLE).is_none());
 }
@@ -415,8 +400,8 @@ fn lock_anyway_discards() {
 #[test]
 fn save_and_lock_saves_then_locks() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut harness, _clock, folder) = open_dirty(dir.path());
-    private(&folder);
+    let (mut harness, _clock) = open_dirty(dir.path());
+    common::let_saves_fail(dir.path(), false);
     harness.get_by_label("Lock").click();
     harness.run();
     harness.get_by_label("Save and lock").click();
@@ -429,7 +414,7 @@ fn save_and_lock_saves_then_locks() {
 #[test]
 fn save_and_lock_failure_keeps_vault_open() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut harness, _clock, folder) = open_dirty(dir.path());
+    let (mut harness, _clock) = open_dirty(dir.path());
     harness.get_by_label("Lock").click();
     harness.run();
     harness.get_by_label("Save and lock").click();
@@ -439,25 +424,25 @@ fn save_and_lock_failure_keeps_vault_open() {
     assert!(harness.query_by_label(messages::UNSAVED_ON_LOCK).is_none());
     let _ = harness.get_by_label(messages::DIR_PERMISSIONS);
     let _ = harness.get_by_label("Try again");
-    private(&folder);
+    common::let_saves_fail(dir.path(), false);
 }
 
 #[test]
 fn idle_lock_never_waits() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut harness, clock, folder) = open_dirty(dir.path());
+    let (mut harness, clock) = open_dirty(dir.path());
     let a = auto_lock(&harness);
     clock.advance(a);
     harness.run();
     assert!(harness.query_by_label(messages::UNSAVED_ON_LOCK).is_none());
     assert_locked(&harness, &line(LockReason::Idle, true, a));
-    private(&folder);
+    common::let_saves_fail(dir.path(), false);
 }
 
 #[test]
 fn minimise_lock_never_waits() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut harness, _clock, folder, window) = open_dirty_in_window(dir.path());
+    let (mut harness, _clock, window) = open_dirty_in_window(dir.path());
     harness.get_by_label("Lock").click();
     harness.run();
     let _ = harness.get_by_label(messages::UNSAVED_ON_LOCK);
@@ -472,7 +457,7 @@ fn minimise_lock_never_waits() {
             discarded_unsaved: true
         })
     );
-    private(&folder);
+    common::let_saves_fail(dir.path(), false);
 }
 
 #[test]
@@ -666,7 +651,7 @@ fn os_lock_event_locks_before_draw() {
     assert_locked(&harness, messages::LOCKED_SLEEP);
 }
 
-/// The wall clock gaining on the monotonic clock (the Mac slept, with no event seen)
+/// The wall clock gaining on the monotonic clock (the computer slept, with no event seen)
 /// locks too, well before the auto-lock time.
 #[test]
 fn wall_jump_locks_gui() {

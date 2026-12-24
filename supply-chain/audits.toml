@@ -13,6 +13,12 @@ criteria = "safe-to-deploy"
 version = "0.6.0"
 notes = """Full audit of argon2 0.6.0 (RustCrypto). No build.rs, no filesystem/network/process access, no logging of inputs. unsafe reviewed: (1) compress_avx2 is #[target_feature(enable="avx2")] and only called when the cpufeatures AVX2 token is set (x86 only; not compiled on Holm's aarch64 primary target); (2) SegmentView get_block/get_block_mut assert index bounds and lane/segment disjointness before raw pointer add, which makes the parallel-lane aliasing sound; (3) unsafe impl Send/Sync for the memory view is justified by that disjointness; (4) block::Blocks uses alloc_zeroed(Layout::array) and dealloc with the same layout. Zeroization: initial_hash (H0) and the finalize blockhash/blockhash_bytes are wiped when the zeroize feature is on (Holm enables it). FINDING: the crate-owned Blocks allocation used by hash_password_into is freed WITHOUT wiping the memory matrix. Holm avoids this on the production path by calling hash_password_into_with_memory with its own Zeroizing<Vec<Block>> work area (holm-crypto kdf.rs); the unwiped hash_password_into is only used by the cfg(test)/test-vectors argon2id_raw helper. Parameter validation (m >= 8*p, output/salt/secret length limits) checked. Safe to deploy as used by Holm."""
 
+[[audits.async-executor]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+delta = "1.14.0 -> 1.14.1"
+notes = "Delta reviewed in full (1.14.0 is yanked). The borrowed Pin<&State> from 1.14.0 is replaced by an Arc clone of the state in spawn_inner and schedule, so a Waker that outlives the executor keeps the state alive instead of dangling. Unsafe checked: state_as_arc rebuilds the Arc from the pointer made by Arc::into_raw in state_ptr, clones it and forgets the original, so the count stays right; leak forgets the executor, so its state lives for ever. No build script, filesystem, network, env or process access."
+
 [[audits.autocfg]]
 who = "Holm maintainers (AI-assisted audit)"
 criteria = "safe-to-run"
@@ -79,6 +85,12 @@ criteria = "safe-to-deploy"
 delta = "0.4.4 -> 0.5.2"
 notes = "Delta reviewed: crate stays #![forbid(unsafe_code)], so no unsafe to reason about. Read the stream wrapper and core API in full: check_remaining now uses div_ceil over remaining blocks and runs before every non-unchecked apply/write, seek rejects a partial byte position on the last block, and try_apply_keystream_partial consumes the cipher. Block and tweak modules are new trait plumbing. include_bytes! appears only in the optional dev feature's test-vector macros. Dependencies are crypto-common 0.2, inout 0.2 and optional block-buffer 0.12, zeroize and blobby. No build script, no filesystem, network, env or process access. Secret handling: zeroize feature forwards to block-buffer and crypto-common; the wrapper Debug impl hides state."
 
+[[audits.clipboard-win]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+delta = "5.4.1 -> 5.4.3"
+notes = "Windows only. Delta reviewed in full (5.4.1 is yanked). The HTML reader swaps a raw copy, whose bounds check ignored the start offset, for a checked str::get on the range; that is a memory-safety fix. Clipboard-open retries now sleep 5 ms instead of 0. The rest is docs and lint attributes. No build script, filesystem, network, env or process access."
+
 [[audits.cmov]]
 who = "Holm maintainers (AI-assisted audit)"
 criteria = "safe-to-deploy"
@@ -133,6 +145,12 @@ criteria = "safe-to-deploy"
 version = "0.4.3"
 notes = 'Full audit of getrandom 0.4.3, scoped to the backends Holm ships on (macOS, Linux gnu/musl, Windows) plus all shared code. build.rs only reads CARGO_CFG_SANITIZE and emits a getrandom_msan cfg: no file, network or process access. Holm uses only getrandom::fill (holm-crypto random.rs), with no features enabled and no getrandom_backend cfg override in the repo. macOS: getentropy(2) in 256-byte chunks, -1 maps errno, any other return is UNEXPECTED. Linux: dlsym(RTLD_DEFAULT, "getrandom") (a direct fn on musl), probed with a zero-length call; ENOSYS or EPERM (seccomp) falls back to /dev/urandom, opened O_CLOEXEC only after poll() on /dev/random shows the pool is initialized, with a single futex-guarded FD init. sys_fill_exact loops until the buffer is full, retries EINTR, bounds-checks the returned length with split_at_mut_checked, and treats 0 or other negative returns as errors, so a short read can never be returned as success. Windows: ProcessPrng from bcryptprimitives (raw-dylib), checked against TRUE. Shared unsafe reviewed: the MaybeUninit slice casts in util.rs (fill writes every byte before assume_init), the errno pointer read, the LazyPtr/LazyBool relaxed atomics (idempotent init), and NonZero new_unchecked on constants offset from a positive base. No logging of output; the crate stores no secrets. Exotic-platform backends (linux_raw asm, rdrand, rndr, efi_rng, wasm, wasi, etc.) were skimmed, not line-audited; they are not compiled for Holm targets.'
 
+[[audits.glutin_glx_sys]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+version = "0.6.1"
+notes = "Linux only. Full review of src/lib.rs (42 lines: re-exports x11_dl types, PROTO_* constants and two include! of generated code) and build.rs (43 lines: writes GLX 1.4 bindings from gl_generator into two fixed files in OUT_DIR; reads only TARGET and OUT_DIR). Raw FFI declarations, called only by glutin. Same upstream and shape as glutin_egl_sys and glutin_wgl_sys, already in this graph. No network or process access."
+
 [[audits.hashbrown]]
 who = "Holm maintainers (AI-assisted audit)"
 criteria = "safe-to-run"
@@ -181,6 +199,18 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 notes = "Full review of src/ (2159 lines). forbid(unsafe_code), no build script, no_std. PHC string parser and fixed-size buffers: Output (10..=64 bytes) and Salt are length-checked before copy, Output equality is constant-time via ctutils CtEq, base64 via base64ct. Optional getrandom salt generation only. Panics are limited to documented invariant expects. No filesystem, network, env or process access. Not compiled into Holm today (pulled only by password-hash, which argon2 has disabled)."
 
+[[audits.pin-project-lite]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+delta = "0.2.17 -> 0.2.19"
+notes = "Delta reviewed in full (0.2.17 is yanked). Macro and marker-type changes that close soundness holes: a hand-written Drop next to a generated PinnedDrop is now rejected (DetectDrop, GeneratedDrop), unsized types are covered by the MustNotImplDrop check, and __drop_inner is scoped inside drop. The only new unsafe is the marker trait GeneratedDrop and its impls, which carry no methods. No build script, filesystem, network, env or process access."
+
+[[audits.pollster]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+version = "0.4.0"
+notes = "Linux only here (rfd portal dialogs). Full review of src/lib.rs (131 lines); the macro feature is off. A minimal block_on made of a Mutex, a Condvar and std Wake. No unsafe, no build script, no filesystem, network, env or process access."
+
 [[audits.poly1305]]
 who = "Holm maintainers (AI-assisted audit)"
 criteria = "safe-to-deploy"
@@ -223,6 +253,12 @@ criteria = "safe-to-run"
 delta = "0.8.5 -> 0.8.11"
 notes = 'Dev-only (test dependency), certified safe-to-run. Delta reviewed in full: still forbid(unsafe_code); IntervalSet::push now merges in place with binary_search and splice instead of push-and-canonicalize; a \\P{gc!=..} double-negation fix; format-string and doc cleanups; a dev shell script was removed from the package. No build script, filesystem, network or process access.'
 
+[[audits.rustix]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+delta = "1.1.5 -> 1.1.6"
+notes = "Delta reviewed in full. Fixes RUSTSEC-2026-0486 (zero-length xattr buffers no longer marked initialized; new *_query functions) and clamps ancillary message lengths to the control buffer, which prevents an out-of-bounds slice on truncated messages. Kernel struct padding is wrapped in MaybeUninit (new types.rs), 32-bit targets use the 32-bit uid and gid calls, and a few constants are corrected. New unsafe is limited to those syscalls with null, zero-length buffers and to MaybeUninit::zeroed padding. build.rs unchanged; no new network, env or process access."
+
 [[audits.rusty-fork]]
 who = "Holm maintainers (AI-assisted audit)"
 criteria = "safe-to-run"
@@ -235,11 +271,23 @@ criteria = "safe-to-run"
 delta = "1.0.228 -> 1.0.229"
 notes = "Delta audit at safe-to-run; the safe-to-deploy claim for shipped builds comes from the dtolnay trust entry. Delta reviewed in full: same changes as serde_core 1.0.229 (build.rs MSRV cfg, seq_impl reborrow, lint rename, never_type gated on docsrs). No new unsafe, filesystem, network or process access. No secrets handled."
 
+[[audits.serde]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "Delta reviewed in full (1.0.229 is yanked). Drops support for compilers older than Rust 1.71 (fewer cfg branches in build.rs and src), inlines format arguments and removes the unstable never_type switch. No behaviour change, no new unsafe. build.rs only reads the compiler version and writes its private module as before. No new filesystem, network or process access."
+
 [[audits.serde_core]]
 who = "Holm maintainers (AI-assisted audit)"
 criteria = "safe-to-run"
 delta = "1.0.228 -> 1.0.229"
 notes = "Delta audit at safe-to-run; the safe-to-deploy claim for shipped builds comes from the dtolnay trust entry. Delta reviewed in full: build.rs only moves the serde_derive MSRV cfg from 1.61 to 1.71 (prints cfgs, no I/O); seq_impl uses &mut *self.0; lint rename. No new unsafe, filesystem, network or process access. No secrets handled."
+
+[[audits.serde_core]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "Delta reviewed in full; the same change as serde 1.0.230: old-compiler cfg branches removed from build.rs and src, format arguments inlined. No behaviour change, no new unsafe, no new filesystem, network or process access."
 
 [[audits.serde_derive]]
 who = "Holm maintainers (AI-assisted audit)"
@@ -247,11 +295,23 @@ criteria = "safe-to-run"
 delta = "1.0.228 -> 1.0.229"
 notes = "Delta audit at safe-to-run; the safe-to-deploy claim for shipped builds comes from the dtolnay trust entry. Delta reviewed in full: port to syn 3 (FnPtr, TraitBoundModifiers, attrs fields), iterator chains rewritten as loops, generated code matches Result explicitly instead of using ?, field_i helper reused. Generated code still contains no unsafe. Proc macro does no filesystem, network, env or process access."
 
+[[audits.serde_derive]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "Delta reviewed in full: a version bump, and one duplicate automatically_derived attribute removed from the generated Serialize and Deserialize impls. No new unsafe, filesystem, network, env or process access."
+
 [[audits.serde_json]]
 who = "Holm maintainers (AI-assisted audit)"
 criteria = "safe-to-run"
 delta = "1.0.145 -> 1.0.154"
 notes = "Dev-only (test dependency), certified safe-to-run. Delta reviewed in full: ryu replaced by zmij for float output, optional foldhash hasher for no_std preserve_order, -0 parsed as float, enum variant keys now go through MapKey, better UTF-8 error positions. New unsafe fn RawValue::from_string_unchecked only moves the caller's contract to the caller (debug_assert re-parses). build.rs change only adds riscv64 to the fast-arithmetic cfg list. No filesystem, network or process access."
+
+[[audits.serde_json]]
+who = "Holm maintainers (AI-assisted audit)"
+criteria = "safe-to-run"
+delta = "1.0.154 -> 1.0.157"
+notes = "Dev-only (test dependency), certified safe-to-run. Delta reviewed in full. Fixes RUSTSEC-2026-0649, 0650 and 0659: RawValue is validated when it comes from a Map, skipping a value no longer drains outer frames, and Display buffers whole writes (128 bytes) before from_utf8_unchecked, so a write is never split inside a character. build.rs now also writes two fixed private modules into OUT_DIR. No network or process access."
 
 [[audits.thiserror]]
 who = "Holm maintainers (AI-assisted audit)"

@@ -46,8 +46,6 @@ pub enum CliError {
     InputTooLong,
     /// The typed line was not valid text.
     InputNotText,
-    /// This system has no terminal support.
-    TerminalUnsupported,
     /// Any other terminal error.
     TerminalFailed,
     /// Three wrong passwords in a row.
@@ -166,7 +164,11 @@ impl fmt::Display for CliError {
                 "Holm has no default vault location on this system. Give one with --vault PATH."
             }
             CliError::DirPermissions => {
-                "Holm can't use this folder because other users can change it. Fix the folder's permissions and try again."
+                if cfg!(windows) {
+                    "Holm can't use this folder. Another program may be using it, or your account can't change it. Try again."
+                } else {
+                    "Holm can't use this folder because other users can change it. Fix the folder's permissions and try again."
+                }
             }
             CliError::DirError => {
                 "Holm couldn't use the folder for its vault. Check that the folder exists and is a normal folder."
@@ -183,7 +185,6 @@ impl fmt::Display for CliError {
             CliError::Cancelled => "Cancelled.",
             CliError::InputTooLong => "That was too long. Nothing was kept.",
             CliError::InputNotText => "That wasn't valid text. Nothing was kept.",
-            CliError::TerminalUnsupported => "Holm can't ask for a password on this system yet.",
             CliError::TerminalFailed => "Holm couldn't use the terminal.",
             CliError::TooManyTries => "Three wrong passwords. Run the command again to retry.",
             CliError::Throttled { retry_after_secs } => {
@@ -270,9 +271,7 @@ impl fmt::Display for CliError {
             CliError::BackupFailed => {
                 "Holm couldn't write the backup. Check the folder, and delete any partial file left there."
             }
-            CliError::NoClipboard => {
-                "Holm can only copy to the clipboard on macOS. Nothing was copied."
-            }
+            CliError::NoClipboard => "Holm couldn't reach the clipboard. Nothing was copied.",
             CliError::CopyFailed => "Holm couldn't put the value on the clipboard.",
             CliError::ClearFailed => {
                 "Holm couldn't clear the clipboard. Copy something else to replace the value."
@@ -303,7 +302,6 @@ impl From<TtyError> for CliError {
             TtyError::Cancelled | TtyError::EndOfInput => CliError::Cancelled,
             TtyError::TooLong => CliError::InputTooLong,
             TtyError::NotUtf8 => CliError::InputNotText,
-            TtyError::Unsupported => CliError::TerminalUnsupported,
             TtyError::Io(_) => CliError::TerminalFailed,
         }
     }

@@ -1,13 +1,11 @@
-#![cfg(target_os = "macos")]
 //! The item list and the login form, driven headless through the whole app.
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{PASSWORD, TestClock, harness, make_vault, run_until, test_app, vault_path};
+use common::{PASSWORD, TestClock, harness, make_vault, run_until, test_app};
 use eframe::egui::{Event, Key, Shape, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -161,9 +159,7 @@ fn edit_changes_title_and_keeps_password() {
 fn double_save_with_failing_store_adds_one_item() {
     let dir = tempfile::tempdir().unwrap();
     let (mut harness, _clock) = open(dir.path());
-    let folder = vault_path(dir.path()).parent().unwrap().to_owned();
-    // A folder open to other users makes every write fail.
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+    common::let_saves_fail(dir.path(), true);
     fill_form(&mut harness, ROW_TITLE);
     save_and_wait(&mut harness);
     let _ = harness.get_by_label(messages::DIR_PERMISSIONS);
@@ -176,7 +172,7 @@ fn double_save_with_failing_store_adds_one_item() {
     let _ = harness.get_by_label(messages::DIR_PERMISSIONS);
     assert_eq!(count(&harness, ROW_TITLE), 1);
 
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::let_saves_fail(dir.path(), false);
     harness.get_by_label("Try again").click();
     run_until(&mut harness, vault_screen, WAIT);
     harness.run();
@@ -194,8 +190,7 @@ fn double_save_with_failing_store_adds_one_item() {
 fn save_banner_and_retry_survive_navigation() {
     let dir = tempfile::tempdir().unwrap();
     let (mut harness, _clock) = open(dir.path());
-    let folder = vault_path(dir.path()).parent().unwrap().to_owned();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+    common::let_saves_fail(dir.path(), true);
     fill_form(&mut harness, ROW_TITLE);
     save_and_wait(&mut harness);
     let _ = harness.get_by_label(messages::DIR_PERMISSIONS);

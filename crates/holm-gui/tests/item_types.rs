@@ -1,4 +1,3 @@
-#![cfg(target_os = "macos")]
 //! The four item types in the list and in their detail views: crypto addresses,
 //! recovery phrases and secure notes next to logins. Driven headless through the whole
 //! app on a vault seeded through the core. Every secret here is fake and contains

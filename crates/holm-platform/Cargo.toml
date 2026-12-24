@@ -8,8 +8,8 @@ rust-version.workspace = true
 repository.workspace = true
 description = "Holm platform code: the vault file on disk, with durable writes"
 
-# The workspace lints, except `unsafe_code` is `deny` here, not `forbid`, so the one
-# module behind `gui-window` can allow it. Every other module carries its own
+# The workspace lints, except `unsafe_code` is `deny` here, not `forbid`, so the few
+# modules that call the OS directly can allow it (listed in src/lib.rs). Every other module carries its own
 # `#![forbid(unsafe_code)]`, because a `--workspace` build turns the feature on. Keep the rest in step with [workspace.lints.rust].
 [lints.rust]
 unsafe_code = "deny"
@@ -17,9 +17,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [features]
 default = []
-# The window's minimised state and the sleep, screen lock and logout events, read from
-# AppKit (macOS only; the deps are target-gated,
-# so elsewhere this feature compiles nothing). For holm-gui. holm-cli does not request it; in a `--workspace` build, feature
+# For holm-gui: the window's minimised state (macOS), the sleep and screen lock events
+# (AppKit on macOS, D-Bus on Linux, the session state on Windows), the local time offset
+# and capture protection. holm-cli does not request it; in a `--workspace` build, feature
 # unification turns it on for every member.
 gui-window = [
     "dep:raw-window-handle",
@@ -27,21 +27,22 @@ gui-window = [
     "dep:objc2-app-kit",
     "dep:objc2-foundation",
     "dep:block2",
+    "dep:libc",
+    "dep:zbus",
 ]
-# The no-echo terminal prompt for holm-cli (Unix only; elsewhere `tty` reports
-# `Unsupported`). Uses rustix's safe termios API, so the crate stays free of `unsafe`.
-# rustix is a non-optional Unix dep (core-dump disable uses it too); this feature
-# only gates the tty module.
+# The no-echo terminal prompt for holm-cli: `/dev/tty` through rustix's safe termios API
+# on Unix, the console on Windows. rustix and windows-sys are non-optional deps of their
+# systems (other modules use them too); this feature only gates the tty module.
 tty = []
-# The concealed clipboard for holm-cli's `--copy` (macOS only; the dep is target-gated,
-# so elsewhere `clipboard::ConcealedClipboard::open` reports `Unavailable`). arboard's
-# safe API marks each copy `org.nspasteboard.ConcealedType`.
+# The concealed clipboard, for holm-cli's `--copy` and holm-gui. arboard's safe API marks
+# each copy so that clipboard history tools leave it out.
 clipboard = ["dep:arboard"]
 
 [dependencies]
 holm-core.workspace = true
 holm-crypto.workspace = true
 zeroize.workspace = true
+arboard = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = { workspace = true, optional = true }
@@ -49,10 +50,16 @@ objc2 = { workspace = true, optional = true }
 objc2-app-kit = { workspace = true, optional = true }
 objc2-foundation = { workspace = true, optional = true }
 block2 = { workspace = true, optional = true }
-arboard = { workspace = true, optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+libc = { workspace = true, optional = true }
+zbus = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -2,14 +2,21 @@
 //! Turn off core dumps so a crash cannot write process memory to disk.
 //!
 //! On Unix this sets `RLIMIT_CORE` to 0, both the soft and the hard limit, through
-//! rustix's safe `setrlimit`. Elsewhere it does nothing and returns `Ok`. Call it
-//! once at process start. A failure is not fatal: the caller prints a short line
+//! rustix's safe `setrlimit`. That is not enough on Linux: where a crash handler such as
+//! systemd-coredump collects dumps, the kernel ignores that limit. So there the process is
+//! also marked as not dumpable, which turns the handler off for it too, and keeps other
+//! programs of the same user from attaching to it as a debugger or reading its memory. On
+//! Windows it asks for no crash dialog and dump, and for no heap in a crash report.
+//!
+//! Call it once at process start. A failure is not fatal: the caller prints a short line
 //! and continues.
 
 use std::io;
 
-/// Sets the core-dump size limit to zero on Unix. Other operating systems
-/// succeed without doing anything.
+/// Keeps this process's memory out of core dumps and crash reports.
+///
+/// # Errors
+/// The first OS call that failed; the ones after it are not made.
 pub fn disable_core_dumps() -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -21,6 +28,10 @@ pub fn disable_core_dumps() -> io::Result<()> {
             },
         )?;
     }
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)?;
+    #[cfg(windows)]
+    crate::win32::harden_process()?;
     Ok(())
 }
 
@@ -37,5 +48,10 @@ mod tests {
             assert_eq!(lim.current, Some(0));
             assert_eq!(lim.maximum, Some(0));
         }
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            rustix::process::dumpable_behavior(),
+            Ok(rustix::process::DumpableBehavior::NotDumpable)
+        );
     }
 }

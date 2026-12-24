@@ -19,7 +19,8 @@ pub trait Clock: Send {
     fn now_unix(&self) -> Timestamp;
     /// Time since the clock was created. Never decreases, whatever the wall clock
     /// does. It may not advance while the computer sleeps (`Instant` on macOS and
-    /// Linux leaves suspend out), which is why [`IdleTimer`] also checks wall time.
+    /// Linux leaves suspend out; on Windows it does not, so the apps use
+    /// `holm_platform::clock::SystemClock`), which is why [`IdleTimer`] also checks wall time.
     fn monotonic(&self) -> Duration;
 }
 
@@ -317,7 +318,7 @@ mod tests {
         let c = awake();
         let w = SleepWatch::new(&c);
         assert!(!w.slept(&c));
-        // One second on the monotonic clock, a minute on the wall: the Mac slept.
+        // One second on the monotonic clock, a minute on the wall: the computer slept.
         c.advance(secs(1));
         c.set_unix(1_000_060);
         assert!(w.slept(&c));
