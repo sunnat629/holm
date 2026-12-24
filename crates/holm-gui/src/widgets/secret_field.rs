@@ -18,14 +18,14 @@
 //! [`paint_secret`], wrapped, on as many lines as it has.
 //!
 //! [`shown_area`] is for notes, when the user asked to see them while typing: the box
-//! holds the text itself, painted, with a caret at its end, and grows with it. Typing
-//! still adds and removes at the end only. The accessibility tree still has the label
-//! only.
+//! holds the text itself, painted, and grows with it. A click or the arrow keys move the
+//! caret, and typing goes in there. The accessibility tree still has the label only.
 
 use std::sync::Arc;
 
 use eframe::egui::{
     self, Align2, CornerRadius, CursorIcon, Event, Key, Role, Sense, StrokeKind, TextStyle, pos2,
+    text::{CCursor, CharIndex},
     vec2,
 };
 
@@ -130,8 +130,11 @@ pub fn secret_area(
     draw(ui, id_salt, label, buf, BoxKind::Area)
 }
 
-/// Draws a [`secret_area`] whose text is on screen, with a caret at its end and no eye.
-/// While the window is not focused it is a plain [`secret_area`].
+/// Draws a [`secret_area`] whose text is on screen, with a caret and no eye. While the
+/// window is not focused it is a plain [`secret_area`].
+///
+/// A click, the arrow keys, Home and End move the caret; typing, Backspace, Delete and a
+/// paste work there. There is still no selection, undo, copy or cut.
 ///
 /// The caller owns the choice to show, and must drop it when the window loses focus.
 /// Painted, not a widget: the AccessKit node stays the label only. Each layout is a plain
@@ -146,39 +149,85 @@ pub fn shown_area(
         return secret_area(ui, id_salt, label, buf);
     }
     let id = ui.make_persistent_id(id_salt);
-    let galley = layout_shown(ui, buf);
+    let mut galley = layout_shown(ui, buf);
     let height = AREA_HEIGHT.max(galley.size().y + 2.0 * TEXT_INSET);
     let (_, rect) = ui.allocate_space(vec2(FIELD_WIDTH, LABEL_HEIGHT + height));
+    let field = box_rect(rect, height);
+    let at = field.min + vec2(TEXT_INSET, TEXT_INSET);
     let response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(CursorIcon::Text);
-    if response.clicked() {
+    // Where the caret is drawn, besides its place in `buf`. Holds no text.
+    let mut place: Place = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    // A quick click starts and ends in one frame, so it is never seen as held down.
+    let pressed = response.is_pointer_button_down_on() || response.clicked();
+    if pressed {
         response.request_focus();
+    }
+    if pressed
+        && let Some(pos) = response.interact_pointer_pos()
+        && field.contains(pos)
+    {
+        place.put(buf, galley.cursor_from_pos(pos - at), None);
     }
     let mut out = SecretFieldOutput {
         has_focus: response.has_focus(),
         revealing: true,
         ..SecretFieldOutput::default()
     };
+    let mut moved = false;
     if out.has_focus {
-        read_events(ui, buf, &mut out, BoxKind::Area);
+        // Without this egui takes the arrow keys to move between widgets.
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..egui::EventFilter::default()
+                },
+            );
+        });
+        // One event at a time: a move needs the layout of the text typed before it.
+        for n in 0..ui.input(|i| i.events.len()) {
+            let step = ui.input(|i| i.events.get(n).and_then(Step::from_event));
+            if let Some(step) = step {
+                place.step(buf, &galley, step);
+                moved = true;
+                continue;
+            }
+            let mut now = SecretFieldOutput::default();
+            ui.input(|i| {
+                if let Some(event) = i.events.get(n) {
+                    read_event(event, buf, &mut now, BoxKind::Area);
+                    if delete_pressed(event) {
+                        let before = buf.char_count();
+                        buf.delete_char();
+                        now.changed |= buf.char_count() != before;
+                    }
+                }
+            });
+            out.paste_requested |= now.paste_requested;
+            if now.changed {
+                out.changed = true;
+                place = Place::default();
+                galley = layout_shown(ui, buf);
+            }
+        }
     }
+    ui.data_mut(|d| d.insert_temp(id, place));
     ui.ctx().accesskit_node_builder(id, |node| {
         node.set_role(Role::PasswordInput);
         node.set_label(label);
     });
-    let galley = if out.changed {
+    if out.changed {
         // The box takes its new height on the next frame.
         ui.ctx().request_repaint();
-        layout_shown(ui, buf)
-    } else {
-        galley
-    };
-
-    let field = box_rect(rect, height);
-    let at = field.min + vec2(TEXT_INSET, TEXT_INSET);
-    let caret = galley.pos_from_cursor(galley.end()).translate(at.to_vec2());
-    if out.changed {
+    }
+    let caret = galley
+        .pos_from_cursor(place.cursor(buf))
+        .translate(at.to_vec2());
+    if out.changed || moved {
         // Keep the line being typed in sight in a long note.
         ui.scroll_to_rect(caret.expand(TEXT_INSET), None);
     }
@@ -195,6 +244,95 @@ pub fn shown_area(
         }
     }
     out
+}
+
+/// How the caret of a [`shown_area`] is drawn. Its place in the text is in the buffer.
+#[derive(Clone, Copy, Debug, Default)]
+struct Place {
+    /// Whether the caret sits at the end of a wrapped line, not the start of the next.
+    line_end: bool,
+    /// The column that Up and Down keep to across shorter lines.
+    column: Option<f32>,
+}
+
+impl Place {
+    fn cursor(self, buf: &SecretInput) -> CCursor {
+        CCursor {
+            index: CharIndex(buf.caret()),
+            prefer_next_row: !self.line_end,
+        }
+    }
+
+    fn put(&mut self, buf: &mut SecretInput, to: CCursor, column: Option<f32>) {
+        buf.set_caret(to.index.0);
+        self.line_end = !to.prefer_next_row;
+        self.column = column;
+    }
+
+    fn step(&mut self, buf: &mut SecretInput, galley: &egui::Galley, step: Step) {
+        let from = self.cursor(buf);
+        let (to, column) = match step {
+            Step::Left => (galley.cursor_left_one_character(&from), None),
+            Step::Right => (galley.cursor_right_one_character(&from), None),
+            Step::Up => galley.cursor_up_one_row(&from, self.column),
+            Step::Down => galley.cursor_down_one_row(&from, self.column),
+            Step::LineStart => (galley.cursor_begin_of_row(&from), None),
+            Step::LineEnd => (galley.cursor_end_of_row(&from), None),
+            Step::Start => (galley.begin(), None),
+            Step::End => (galley.end(), None),
+        };
+        self.put(buf, to, column);
+    }
+}
+
+/// A key that moves the caret of a [`shown_area`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Left,
+    Right,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
+    Start,
+    End,
+}
+
+impl Step {
+    fn from_event(event: &Event) -> Option<Step> {
+        let Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        Some(match (key, modifiers.command) {
+            (Key::ArrowLeft, false) => Step::Left,
+            (Key::ArrowRight, false) => Step::Right,
+            (Key::ArrowUp, false) => Step::Up,
+            (Key::ArrowDown, false) => Step::Down,
+            (Key::ArrowLeft, true) | (Key::Home, false) => Step::LineStart,
+            (Key::ArrowRight, true) | (Key::End, false) => Step::LineEnd,
+            (Key::ArrowUp | Key::Home, true) => Step::Start,
+            (Key::ArrowDown | Key::End, true) => Step::End,
+            _ => return None,
+        })
+    }
+}
+
+/// Whether `event` is a press of the Delete key.
+fn delete_pressed(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key {
+            key: Key::Delete,
+            pressed: true,
+            ..
+        }
+    )
 }
 
 /// The text of a [`shown_area`], wrapped to its box.
@@ -220,6 +358,8 @@ fn draw(
     buf: &mut SecretInput,
     kind: BoxKind,
 ) -> SecretFieldOutput {
+    // The caret of a masked field cannot be seen, so it is always at the end.
+    buf.caret_to_end();
     let id = ui.make_persistent_id(id_salt);
     let (_, rect) = ui.allocate_space(vec2(FIELD_WIDTH, LABEL_HEIGHT + kind.height()));
     let response = ui
@@ -329,52 +469,56 @@ enum Content<'a> {
     Text(&'a str),
 }
 
-/// Applies this frame's input events to `buf`. Only text, Backspace, Enter and Cmd+V
-/// count; everything else is ignored. The events are read in place, never cloned. In a
-/// line Enter submits; in an area it types a newline.
+/// Applies this frame's input events to `buf`. The events are read in place, never cloned.
 fn read_events(ui: &egui::Ui, buf: &mut SecretInput, out: &mut SecretFieldOutput, kind: BoxKind) {
     ui.input(|input| {
         for event in &input.events {
-            match event {
-                Event::Text(text) => {
-                    let before = buf.char_count();
-                    buf.push_str(text);
-                    out.changed |= buf.char_count() != before;
-                }
-                Event::Key {
-                    key: Key::Backspace,
-                    pressed: true,
-                    ..
-                } => {
-                    if !buf.is_empty() {
-                        buf.pop_char();
-                        out.changed = true;
-                    }
-                }
-                Event::Key {
-                    key: Key::Enter,
-                    pressed: true,
-                    repeat,
-                    ..
-                } => match kind {
-                    BoxKind::Line => out.submitted |= !*repeat,
-                    BoxKind::Area => {
-                        let before = buf.char_count();
-                        buf.push_str("\n");
-                        out.changed |= buf.char_count() != before;
-                    }
-                },
-                Event::Key {
-                    key: Key::V,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                    ..
-                } if modifiers.command => out.paste_requested = true,
-                _ => {}
-            }
+            read_event(event, buf, out, kind);
         }
     });
+}
+
+/// Applies one input event to `buf`. Only text, Backspace, Enter and Cmd+V count;
+/// everything else is ignored. In a line Enter submits; in an area it types a newline.
+fn read_event(event: &Event, buf: &mut SecretInput, out: &mut SecretFieldOutput, kind: BoxKind) {
+    match event {
+        Event::Text(text) => {
+            let before = buf.char_count();
+            buf.push_str(text);
+            out.changed |= buf.char_count() != before;
+        }
+        Event::Key {
+            key: Key::Backspace,
+            pressed: true,
+            ..
+        } => {
+            if !buf.is_empty() {
+                buf.pop_char();
+                out.changed = true;
+            }
+        }
+        Event::Key {
+            key: Key::Enter,
+            pressed: true,
+            repeat,
+            ..
+        } => match kind {
+            BoxKind::Line => out.submitted |= !*repeat,
+            BoxKind::Area => {
+                let before = buf.char_count();
+                buf.push_str("\n");
+                out.changed |= buf.char_count() != before;
+            }
+        },
+        Event::Key {
+            key: Key::V,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } if modifiers.command => out.paste_requested = true,
+        _ => {}
+    }
 }
 
 /// The box of a field that takes `rect`, under its label row.
@@ -1097,6 +1241,114 @@ mod tests {
         harness.run();
         assert!(!harness.state().last.revealing);
         assert!(texts(&harness).iter().all(|t| !t.contains("EXAMPLE")));
+    }
+
+    #[test]
+    fn shown_area_edits_where_the_caret_is() {
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::fonts::install_fonts)
+            .build_ui_state(
+                |ui, (show, buf): &mut (bool, SecretInput)| {
+                    let draw = if *show { shown_area } else { secret_area };
+                    draw(ui, "area", AREA_LABEL, buf);
+                },
+                (
+                    true,
+                    SecretInput::from_multiline_secret("EXAMPLE one\ntwo", 200).unwrap(),
+                ),
+            );
+        harness.run();
+        let node = harness.get_by_label(AREA_LABEL).rect();
+        harness.get_by_label(AREA_LABEL).click();
+        harness.run();
+        let text =
+            |h: &Harness<'static, (bool, SecretInput)>| h.state().1.expose_for_paint().to_owned();
+        let key = |h: &mut Harness<'static, (bool, SecretInput)>, keys: &[Key]| {
+            for k in keys {
+                h.key_press(*k);
+            }
+            h.run();
+        };
+        // A click on the first line, far to the left, then a typed character.
+        let first = pos2(node.min.x + TEXT_INSET, node.min.y + LABEL_HEIGHT + 16.0);
+        harness.event(Event::PointerMoved(first));
+        for pressed in [true, false] {
+            harness.event(Event::PointerButton {
+                pos: first,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        harness.run();
+        harness.event(Event::Text("A".to_owned()));
+        harness.run();
+        assert_eq!(text(&harness), "AEXAMPLE one\ntwo");
+        key(
+            &mut harness,
+            &[Key::Backspace, Key::ArrowRight, Key::Delete],
+        );
+        assert_eq!(text(&harness), "EAMPLE one\ntwo");
+        // Up and Down, line ends, and Enter in the middle.
+        key(&mut harness, &[Key::ArrowDown, Key::End, Key::Enter]);
+        assert_eq!(text(&harness), "EAMPLE one\ntwo\n");
+        key(&mut harness, &[Key::ArrowUp, Key::ArrowUp, Key::End]);
+        harness.event(Event::Text("!".to_owned()));
+        harness.run();
+        assert_eq!(text(&harness), "EAMPLE one!\ntwo\n");
+        key(&mut harness, &[Key::Home, Key::ArrowLeft, Key::Backspace]);
+        assert_eq!(
+            text(&harness),
+            "EAMPLE one!\ntwo\n",
+            "nothing before the start"
+        );
+
+        // A quick click, pressed and released in one frame, moves the caret too.
+        let button = |pressed| Event::PointerButton {
+            pos: first,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        harness.state_mut().1.set_caret(99);
+        let events = &mut harness.input_mut().events;
+        events.extend([Event::PointerMoved(first), button(true), button(false)]);
+        harness.step();
+        assert_eq!(harness.state().1.caret(), 0);
+
+        // Hidden again, typing goes to the end.
+        harness.state_mut().0 = false;
+        harness.run();
+        harness.event(Event::Text("z".to_owned()));
+        harness.run();
+        assert_eq!(text(&harness), "EAMPLE one!\ntwo\nz");
+        assert!(!tree_has_example(&harness));
+    }
+
+    #[test]
+    fn end_of_a_wrapped_line_stays_on_it() {
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::fonts::install_fonts)
+            .build_ui_state(
+                |ui, buf: &mut SecretInput| {
+                    shown_area(ui, "area", AREA_LABEL, buf);
+                },
+                SecretInput::from_multiline_secret(&"word ".repeat(30), 200).unwrap(),
+            );
+        harness.run();
+        harness.get_by_label(AREA_LABEL).click();
+        harness.run();
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::ArrowUp);
+        harness.key_press(Key::End);
+        harness.run();
+        let end = harness.state().caret();
+        assert!(end > 0 && end < 150, "one line only: {end}");
+        harness.key_press(Key::End);
+        harness.run();
+        assert_eq!(harness.state().caret(), end);
+        harness.key_press(Key::Home);
+        harness.run();
+        assert_eq!(harness.state().caret(), 0);
     }
 
     #[test]

@@ -20,7 +20,8 @@ All notable changes are listed here. The format follows
 - Settings: automatic lock, clipboard clearing, lock on sleep, categories, and the master
   password. A less strict setting needs the master password.
 - "Show while typing" under the notes in a form. Off by default; the notes hide again when
-  the window loses focus, and when the form closes.
+  the window loses focus, and when the form closes. While they show, a click or the arrow
+  keys move the cursor, and typing, Delete and paste work there.
 - Copy buttons for a login's username and web addresses.
 - Keyboard: Cmd (Ctrl) with F, N, E, S, G and the comma.
 

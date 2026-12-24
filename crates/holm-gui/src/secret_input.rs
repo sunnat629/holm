@@ -20,7 +20,7 @@ use core::fmt;
 
 use holm_core::text::SecretText;
 use holm_crypto::MasterPassword;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 /// Capacity in bytes for a master password: [`holm_core::strength::MAX_MASTER_CHARS`]
 /// characters of up to four UTF-8 bytes each.
@@ -46,6 +46,9 @@ pub struct SecretInput {
     cap: usize,
     /// Whether typed `\n` and `\r` are kept. Fixed when the buffer is made.
     multiline: bool,
+    /// Where typing goes in, as a byte offset at the start of a character or at the end.
+    /// Only a field that shows its text moves it away from the end.
+    caret: usize,
 }
 
 impl SecretInput {
@@ -57,6 +60,7 @@ impl SecretInput {
             bytes: Vec::with_capacity(cap),
             cap,
             multiline: false,
+            caret: 0,
         }
     }
 
@@ -68,6 +72,7 @@ impl SecretInput {
             bytes: Vec::with_capacity(cap),
             cap,
             multiline: true,
+            caret: 0,
         }
     }
 
@@ -100,34 +105,44 @@ impl SecretInput {
     /// Copies `text` into this empty buffer. The caller has checked that it fits.
     fn filled_with(mut self, text: &str) -> SecretInput {
         self.bytes.extend_from_slice(text.as_bytes());
+        self.caret = self.bytes.len();
         self
     }
 
     /// Whether typing keeps `c`: never a control character, except `\n` and `\r` in a
     /// multiline buffer.
     fn keeps(&self, c: char) -> bool {
-        !c.is_control() || (self.multiline && matches!(c, '\n' | '\r'))
+        keeps(c, self.multiline)
     }
 
-    /// Appends `s`, one character at a time. Control characters are skipped (a multiline
-    /// buffer keeps `\n` and `\r`). It stops at the first character that would take the
-    /// buffer past its capacity, so it never reallocates. Each character passes through a
-    /// 4-byte scratch that is wiped on every path, including a panic.
+    /// Adds `s` at the caret, which is at the end unless it was moved. Control characters
+    /// are skipped (a multiline buffer keeps `\n` and `\r`). It stops at the first
+    /// character that would take the buffer past its capacity, so it never reallocates.
+    /// Each character is encoded straight into the buffer.
     pub fn push_str(&mut self, s: &str) {
-        let mut scratch = Zeroizing::new([0u8; 4]);
-        for c in s.chars() {
-            if !self.keeps(c) {
-                continue;
-            }
-            let encoded = c.encode_utf8(&mut scratch[..]);
-            if encoded.len() > self.cap - self.bytes.len() {
+        let room = self.cap - self.bytes.len();
+        let mut added = 0;
+        let mut taken = 0;
+        for c in s.chars().filter(|c| self.keeps(*c)) {
+            if c.len_utf8() > room - added {
                 break;
             }
-            self.bytes.extend_from_slice(encoded.as_bytes());
+            added += c.len_utf8();
+            taken += 1;
+        }
+        // Open a gap at the caret, within the capacity, then fill all of it.
+        let end = self.bytes.len();
+        self.bytes.resize(end + added, 0);
+        self.bytes.copy_within(self.caret..end, self.caret + added);
+        let multiline = self.multiline;
+        for c in s.chars().filter(|c| keeps(*c, multiline)).take(taken) {
+            let next = self.caret + c.len_utf8();
+            c.encode_utf8(&mut self.bytes[self.caret..next]);
+            self.caret = next;
         }
     }
 
-    /// Appends `s` only if all of it fits, and returns whether it did.
+    /// Adds `s` as [`push_str`](SecretInput::push_str) does, but only if all of it fits, and returns whether it did.
     ///
     /// Control characters are skipped, as in [`push_str`](SecretInput::push_str), and do
     /// not count. When the rest would take the buffer past its capacity, nothing is added
@@ -147,15 +162,71 @@ impl SecretInput {
         true
     }
 
-    /// Removes the last character, if any, and wipes its bytes.
+    /// Removes the character before the caret, if any, and wipes its bytes. The caret is at
+    /// the end unless it was moved.
     pub fn pop_char(&mut self) {
-        // UTF-8 continuation bytes look like 0b10xx_xxxx; the character starts at the
-        // last byte that is not one.
-        let Some(start) = self.bytes.iter().rposition(|b| !is_continuation(*b)) else {
-            return;
-        };
-        self.bytes[start..].zeroize();
-        self.bytes.truncate(start);
+        let start = self.before_caret();
+        self.remove(start, self.caret);
+        self.caret = start;
+    }
+
+    /// Removes the character after the caret, if any, and wipes its bytes.
+    pub fn delete_char(&mut self) {
+        self.remove(self.caret, self.after_caret());
+    }
+
+    /// Closes the gap over `from..to` and wipes what is left past the new end.
+    fn remove(&mut self, from: usize, to: usize) {
+        self.bytes.copy_within(to.., from);
+        let end = self.bytes.len() - (to - from);
+        self.bytes[end..].zeroize();
+        self.bytes.truncate(end);
+    }
+
+    /// Where the character before the caret starts, or 0.
+    fn before_caret(&self) -> usize {
+        // UTF-8 continuation bytes look like 0b10xx_xxxx; a character starts at a byte
+        // that is not one.
+        self.bytes[..self.caret]
+            .iter()
+            .rposition(|b| !is_continuation(*b))
+            .unwrap_or(0)
+    }
+
+    /// Where the character after the caret ends, or the end.
+    fn after_caret(&self) -> usize {
+        self.bytes
+            .iter()
+            .enumerate()
+            .skip(self.caret + 1)
+            .find(|(_, b)| !is_continuation(**b))
+            .map_or(self.bytes.len(), |(i, _)| i)
+    }
+
+    /// How many characters are before the caret.
+    #[must_use]
+    pub fn caret(&self) -> usize {
+        self.bytes[..self.caret]
+            .iter()
+            .filter(|b| !is_continuation(**b))
+            .count()
+    }
+
+    /// Puts the caret after the first `chars` characters, or at the end when there are
+    /// fewer.
+    pub fn set_caret(&mut self, chars: usize) {
+        self.caret = self
+            .bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !is_continuation(**b))
+            .nth(chars)
+            .map_or(self.bytes.len(), |(i, _)| i);
+    }
+
+    /// Puts the caret at the end, where a masked field types.
+    pub fn caret_to_end(&mut self) {
+        self.caret = self.bytes.len();
     }
 
     /// The number of characters (Unicode scalar values) held.
@@ -187,6 +258,7 @@ impl SecretInput {
     pub fn clear(&mut self) {
         // `Vec<u8>::zeroize` zeroes every byte of the capacity, then sets the length to 0.
         self.bytes.zeroize();
+        self.caret = 0;
     }
 
     /// True when both buffers hold the same secret. Equal lengths are compared without
@@ -237,6 +309,7 @@ impl SecretInput {
 
     /// Swaps in a fresh allocation and returns the old one, contents and all.
     fn take_bytes(&mut self) -> Vec<u8> {
+        self.caret = 0;
         std::mem::replace(&mut self.bytes, Vec::with_capacity(self.cap))
     }
 }
@@ -251,6 +324,11 @@ impl fmt::Debug for SecretInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SecretInput(<{} chars hidden>)", self.char_count())
     }
+}
+
+/// Whether typing keeps `c`: see [`SecretInput::keeps`].
+fn keeps(c: char, multiline: bool) -> bool {
+    !c.is_control() || (multiline && matches!(c, '\n' | '\r'))
 }
 
 /// True for a UTF-8 continuation byte (`0b10xx_xxxx`).
@@ -299,6 +377,44 @@ mod tests {
         // Popping an empty buffer is a no-op.
         buf.pop_char();
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn edits_at_the_caret() {
+        let mut buf = filled("aé€😀");
+        let ptr = buf.bytes.as_ptr();
+        assert_eq!(buf.caret(), 4);
+        buf.set_caret(2);
+        buf.push_str("xñ");
+        assert_eq!(buf.expose_for_paint(), "aéxñ€😀");
+        assert_eq!(buf.caret(), 4);
+        buf.delete_char();
+        assert_eq!(buf.expose_for_paint(), "aéxñ😀");
+        buf.pop_char();
+        buf.pop_char();
+        assert_eq!(buf.expose_for_paint(), "aé😀");
+        assert_eq!(buf.caret(), 2);
+        // Nothing before the start, nothing after the end.
+        buf.set_caret(0);
+        buf.pop_char();
+        assert_eq!(buf.char_count(), 3);
+        buf.set_caret(99);
+        assert_eq!(buf.caret(), 3);
+        buf.delete_char();
+        assert_eq!(buf.char_count(), 3);
+        assert_eq!(buf.bytes.as_ptr(), ptr, "no reallocation");
+        // An emptied buffer starts over.
+        buf.clear();
+        assert_eq!(buf.caret(), 0);
+        buf.push_str("b");
+        assert_eq!(buf.expose_for_paint(), "b");
+
+        // A full buffer takes nothing in the middle and keeps its text whole.
+        let mut full = SecretInput::from_secret("EXAMPLE", 8).expect("fits");
+        full.set_caret(3);
+        assert!(!full.try_push_str("é"));
+        full.push_str("yé");
+        assert_eq!(full.expose_for_paint(), "EXAyMPLE");
     }
 
     #[test]
