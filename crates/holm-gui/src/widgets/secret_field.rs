@@ -16,12 +16,20 @@
 //! a private key: Enter types a newline instead of submitting, the box shows a fixed
 //! block of dots, and while the eye is held the secret is painted under the box by
 //! [`paint_secret`], wrapped, on as many lines as it has.
+//!
+//! [`shown_area`] is for notes, when the user asked to see them while typing: the box
+//! holds the text itself, painted, with a caret at its end, and grows with it. Typing
+//! still adds and removes at the end only. The accessibility tree still has the label
+//! only.
+
+use std::sync::Arc;
 
 use eframe::egui::{
     self, Align2, CornerRadius, CursorIcon, Event, Key, Role, Sense, StrokeKind, TextStyle, pos2,
     vec2,
 };
 
+use crate::fonts::display;
 use crate::messages::EYE_LABEL;
 use crate::secret_input::SecretInput;
 
@@ -122,6 +130,88 @@ pub fn secret_area(
     draw(ui, id_salt, label, buf, BoxKind::Area)
 }
 
+/// Draws a [`secret_area`] whose text is on screen, with a caret at its end and no eye.
+/// While the window is not focused it is a plain [`secret_area`].
+///
+/// The caller owns the choice to show, and must drop it when the window loses focus.
+/// Painted, not a widget: the AccessKit node stays the label only. Each layout is a plain
+/// copy that egui does not wipe (the known galley-cache gap).
+pub fn shown_area(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: &'static str,
+    buf: &mut SecretInput,
+) -> SecretFieldOutput {
+    if !window_focused(ui) {
+        return secret_area(ui, id_salt, label, buf);
+    }
+    let id = ui.make_persistent_id(id_salt);
+    let galley = layout_shown(ui, buf);
+    let height = AREA_HEIGHT.max(galley.size().y + 2.0 * TEXT_INSET);
+    let (_, rect) = ui.allocate_space(vec2(FIELD_WIDTH, LABEL_HEIGHT + height));
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::Text);
+    if response.clicked() {
+        response.request_focus();
+    }
+    let mut out = SecretFieldOutput {
+        has_focus: response.has_focus(),
+        revealing: true,
+        ..SecretFieldOutput::default()
+    };
+    if out.has_focus {
+        read_events(ui, buf, &mut out, BoxKind::Area);
+    }
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(Role::PasswordInput);
+        node.set_label(label);
+    });
+    let galley = if out.changed {
+        // The box takes its new height on the next frame.
+        ui.ctx().request_repaint();
+        layout_shown(ui, buf)
+    } else {
+        galley
+    };
+
+    let field = box_rect(rect, height);
+    let at = field.min + vec2(TEXT_INSET, TEXT_INSET);
+    let caret = galley.pos_from_cursor(galley.end()).translate(at.to_vec2());
+    if out.changed {
+        // Keep the line being typed in sight in a long note.
+        ui.scroll_to_rect(caret.expand(TEXT_INSET), None);
+    }
+    if ui.is_rect_visible(rect) {
+        paint_box(ui, rect, label, height, out.has_focus);
+        let color = ui.visuals().text_color();
+        let painter = ui.painter().with_clip_rect(field.intersect(ui.clip_rect()));
+        painter.galley(at, galley, color);
+        if out.has_focus {
+            painter.line_segment(
+                [caret.left_top(), caret.left_bottom()],
+                ui.visuals().text_cursor.stroke,
+            );
+        }
+    }
+    out
+}
+
+/// The text of a [`shown_area`], wrapped to its box.
+fn layout_shown(ui: &egui::Ui, buf: &SecretInput) -> Arc<egui::Galley> {
+    ui.painter().layout(
+        display(buf.expose_for_paint()).into_owned(),
+        TextStyle::Body.resolve(ui.style()),
+        ui.visuals().text_color(),
+        FIELD_WIDTH - 2.0 * TEXT_INSET,
+    )
+}
+
+/// Whether the window has the keyboard. Without it no secret is painted.
+fn window_focused(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.focused && i.viewport().focused != Some(false))
+}
+
 /// The shared body of [`secret_field`] and [`secret_area`].
 fn draw(
     ui: &mut egui::Ui,
@@ -144,7 +234,7 @@ fn draw(
         // 6 pt move, which would end the hold early.
         .interact(eye_rect, eye_id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::Default);
-    let window_focused = ui.input(|i| i.focused && i.viewport().focused != Some(false));
+    let window_focused = window_focused(ui);
     let held_by_pointer =
         eye.is_pointer_button_down_on() && eye.contains_pointer() && window_focused;
     let held_by_key = eye.has_focus() && window_focused && ui.input(|i| i.key_down(Key::Space));
@@ -287,6 +377,39 @@ fn read_events(ui: &egui::Ui, buf: &mut SecretInput, out: &mut SecretFieldOutput
     });
 }
 
+/// The box of a field that takes `rect`, under its label row.
+fn box_rect(rect: egui::Rect, height: f32) -> egui::Rect {
+    egui::Rect::from_min_size(
+        pos2(rect.min.x, rect.min.y + LABEL_HEIGHT),
+        vec2(rect.width(), height),
+    )
+}
+
+/// Paints the label and the empty box.
+fn paint_box(ui: &egui::Ui, rect: egui::Rect, label: &str, height: f32, focused: bool) {
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    painter.text(
+        rect.min,
+        Align2::LEFT_TOP,
+        label,
+        TextStyle::Body.resolve(ui.style()),
+        visuals.text_color(),
+    );
+    let stroke = if focused {
+        visuals.selection.stroke
+    } else {
+        visuals.widgets.inactive.bg_stroke
+    };
+    painter.rect(
+        box_rect(rect, height),
+        CornerRadius::same(4),
+        visuals.extreme_bg_color,
+        stroke,
+        StrokeKind::Inside,
+    );
+}
+
 /// Paints the label, the box, the eye and the content: nothing, a fixed block of
 /// [`DOTS`] dots per row, or (while the eye is held, line only) the secret as one line
 /// of text.
@@ -301,29 +424,8 @@ fn paint(
 ) {
     let visuals = ui.visuals();
     let painter = ui.painter();
-    painter.text(
-        rect.min,
-        Align2::LEFT_TOP,
-        label,
-        TextStyle::Body.resolve(ui.style()),
-        visuals.text_color(),
-    );
-    let field = egui::Rect::from_min_size(
-        pos2(rect.min.x, rect.min.y + LABEL_HEIGHT),
-        vec2(rect.width(), kind.height()),
-    );
-    let stroke = if focused {
-        visuals.selection.stroke
-    } else {
-        visuals.widgets.inactive.bg_stroke
-    };
-    painter.rect(
-        field,
-        CornerRadius::same(4),
-        visuals.extreme_bg_color,
-        stroke,
-        StrokeKind::Inside,
-    );
+    paint_box(ui, rect, label, kind.height(), focused);
+    let field = box_rect(rect, kind.height());
     match content {
         Content::Empty => {}
         Content::Dots => {
@@ -995,6 +1097,41 @@ mod tests {
         harness.run();
         assert!(!harness.state().last.revealing);
         assert!(texts(&harness).iter().all(|t| !t.contains("EXAMPLE")));
+    }
+
+    #[test]
+    fn shown_area_paints_what_is_typed_and_publishes_no_value() {
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::fonts::install_fonts)
+            .build_ui_state(
+                |ui, buf: &mut SecretInput| {
+                    shown_area(ui, "area", AREA_LABEL, buf);
+                },
+                SecretInput::with_multiline_capacity(MULTILINE_SECRET_CAP),
+            );
+        harness.run();
+        let empty = harness.get_by_label(AREA_LABEL).rect().height();
+        harness.get_by_label(AREA_LABEL).click();
+        harness.run();
+        harness.event(Event::Text("EXAMPLE-one".to_owned()));
+        harness.run();
+        assert!(texts(&harness).iter().any(|t| t == "EXAMPLE-one"));
+        for _ in 0..12 {
+            harness.key_press(Key::Enter);
+        }
+        harness.run();
+        assert!(
+            harness.get_by_label(AREA_LABEL).rect().height() > empty,
+            "the box grows with the text"
+        );
+        assert_eq!(dots(&harness), 0);
+        assert!(!tree_has_example(&harness), "painted, never in the tree");
+
+        // Another window in front: dots at once.
+        harness.input_mut().focused = false;
+        harness.step();
+        assert!(texts(&harness).iter().all(|t| !t.contains("EXAMPLE")));
+        assert!(dots(&harness) > 0);
     }
 
     #[test]

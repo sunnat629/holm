@@ -463,6 +463,9 @@ impl VaultView {
         if let DetailMode::Generator(page) = &mut self.mode {
             page.tick(now, focused);
         }
+        if let DetailMode::Edit(form) = &mut self.mode {
+            form.tick(focused);
+        }
     }
 
     /// Takes the worker's answer to a phrase check. The item view stays; `now` is the

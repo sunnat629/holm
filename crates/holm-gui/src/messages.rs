@@ -293,6 +293,10 @@ pub const VAULT_FULL: &str =
 /// A save was refused for another reason.
 pub const FORM_NOT_SAVED: &str =
     "Holm couldn't save this. Your changes are still here in the form.";
+/// Button under hidden notes in a form.
+pub const SHOW_TYPING: &str = "Show while typing";
+/// The same button while the notes show.
+pub const HIDE_TYPING: &str = "Hide while typing";
 /// Under the empty phrase box while an item is edited.
 pub const PHRASE_KEPT: &str =
     "Leave this empty to keep the saved phrase. Type a new one to replace it.";
@@ -357,7 +361,9 @@ pub const VAULT_IS_EMPTY: &str =
 /// The labels in `ALL`: plain text, but names rather than sentences, so they have no
 /// closing period.
 #[cfg(test)]
-const LABELS: [&str; 11] = [
+const LABELS: [&str; 13] = [
+    SHOW_TYPING,
+    HIDE_TYPING,
     CHIP_EXPIRING,
     ADD_FIELD,
     REMOVE_FIELD,
@@ -373,7 +379,7 @@ const LABELS: [&str; 11] = [
 
 /// Every constant above, for the plain-text test.
 #[cfg(test)]
-const ALL: [&str; 115] = [
+const ALL: [&str; 117] = [
     PATH_NOT_ABSOLUTE,
     WRONG_PASSWORD,
     NOT_ENOUGH_MEMORY,
@@ -489,6 +495,8 @@ const ALL: [&str; 115] = [
     PASSWORD_UNSURE_LOCKED,
     VAULT_FULL,
     FORM_NOT_SAVED,
+    SHOW_TYPING,
+    HIDE_TYPING,
 ];
 
 /// Why the vault locked.

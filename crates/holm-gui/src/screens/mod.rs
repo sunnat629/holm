@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 use crate::clipboard::{Paste, SecretClipboard, paste_into};
 use crate::messages;
 use crate::secret_input::SecretInput;
-use crate::widgets::secret_field::{SecretFieldOutput, secret_area, secret_field};
+use crate::widgets::secret_field::{SecretFieldOutput, secret_area, secret_field, shown_area};
 use crate::worker::{JobKind, WorkDone};
 use create::CreateForm;
 use unlock::UnlockForm;
@@ -83,6 +83,35 @@ impl FieldIo<'_> {
     ) -> SecretFieldOutput {
         let out = secret_area(ui, id_salt, label, buf);
         self.after_secret(ui, buf, out, error)
+    }
+
+    /// Draws a notes field, with the same paste rules as [`FieldIo::secret_area`], and the
+    /// button under it that shows the text while typing. `show` is the form's choice,
+    /// which starts off.
+    pub(crate) fn notes_area(
+        &mut self,
+        ui: &mut egui::Ui,
+        id_salt: &str,
+        label: &'static str,
+        buf: &mut SecretInput,
+        show: &mut bool,
+        error: &mut Option<&'static str>,
+    ) -> SecretFieldOutput {
+        let id = ui.make_persistent_id(id_salt);
+        let draw = if *show { shown_area } else { secret_area };
+        let out = draw(ui, id_salt, label, buf);
+        let out = self.after_secret(ui, buf, out, error);
+        let button = if *show {
+            messages::HIDE_TYPING
+        } else {
+            messages::SHOW_TYPING
+        };
+        if ui.button(button).clicked() {
+            *show = !*show;
+            // Typing goes on where it was.
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        out
     }
 
     /// Notes the focus and runs a requested paste for a secret field drawn this frame.

@@ -443,6 +443,9 @@ pub(crate) struct LoginForm {
     maker: Maker,
     /// Whether the user changed anything that is not saved yet.
     changed: bool,
+    /// Whether the notes show as text while typing. Off in a new form, and off again when
+    /// the window loses focus.
+    show_notes: bool,
     /// Whether a typed phrase was lost in a failed save. The form then does not save
     /// until it is typed again, or the user picks the saved one.
     retype_phrase: bool,
@@ -479,6 +482,7 @@ impl LoginForm {
             body: Body::blank(kind),
             maker: Maker::new(settings),
             changed: false,
+            show_notes: false,
             retype_phrase: false,
             error: None,
         }
@@ -497,6 +501,7 @@ impl LoginForm {
             body: Body::from_data(item.data())?,
             maker: Maker::new(settings),
             changed: false,
+            show_notes: false,
             retype_phrase: false,
             error: None,
         })
@@ -515,6 +520,7 @@ impl LoginForm {
         let input = &returned.input;
         Some(LoginForm {
             id,
+            show_notes: false,
             retype_phrase: returned.phrase_dropped,
             category: input.category,
             favourite: input.favourite,
@@ -588,6 +594,11 @@ impl LoginForm {
         }
     }
 
+    /// Hides shown notes when the window loses focus. They stay hidden when it is back.
+    pub(crate) fn tick(&mut self, focused: bool) {
+        self.show_notes &= focused;
+    }
+
     /// Draws the form's fields. `categories` fills the picker. Save and Cancel are in
     /// [`show_footer`](LoginForm::show_footer).
     pub(crate) fn show(
@@ -616,7 +627,7 @@ impl LoginForm {
                     .changed;
                 touched |= password_maker(ui, &mut self.maker, password, &mut refused);
                 touched |= url_rows(ui, io, urls);
-                touched |= notes_area(ui, io, notes, &mut refused);
+                touched |= notes_area(ui, io, notes, &mut self.show_notes, &mut refused);
             }
             Body::Crypto {
                 chain,
@@ -631,7 +642,7 @@ impl LoginForm {
                 touched |= io
                     .secret_field(ui, "crypto-memo", MEMO_LABEL, memo, &mut refused)
                     .changed;
-                touched |= notes_area(ui, io, notes, &mut refused);
+                touched |= notes_area(ui, io, notes, &mut self.show_notes, &mut refused);
             }
             Body::Phrase { phrase, notes } => {
                 touched |= io
@@ -646,11 +657,18 @@ impl LoginForm {
                 } else if editing {
                     ui.label(messages::PHRASE_KEPT);
                 }
-                touched |= notes_area(ui, io, notes, &mut refused);
+                touched |= notes_area(ui, io, notes, &mut self.show_notes, &mut refused);
             }
             Body::Note { body } => {
                 touched |= io
-                    .secret_area(ui, "note-body", NOTE_LABEL, body, &mut refused)
+                    .notes_area(
+                        ui,
+                        "note-body",
+                        NOTE_LABEL,
+                        body,
+                        &mut self.show_notes,
+                        &mut refused,
+                    )
                     .changed;
             }
         }
@@ -763,9 +781,10 @@ fn notes_area(
     ui: &mut egui::Ui,
     io: &mut FieldIo<'_>,
     notes: &mut SecretInput,
+    show: &mut bool,
     refused: &mut Option<&'static str>,
 ) -> bool {
-    io.secret_area(ui, "item-notes", NOTES_LABEL, notes, refused)
+    io.notes_area(ui, "item-notes", NOTES_LABEL, notes, show, refused)
         .changed
 }
 

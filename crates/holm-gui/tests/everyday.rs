@@ -336,6 +336,64 @@ fn cmd_s_saves_and_cmd_e_edits() {
     assert!(on_disk(dir.path(), "Example Mail!").is_some());
 }
 
+// ---- notes on screen while typing ----
+
+fn set_focused(harness: &mut App, focused: bool) {
+    let input = harness.input_mut();
+    input.focused = focused;
+    input
+        .viewports
+        .entry(input.viewport_id)
+        .or_default()
+        .focused = Some(focused);
+    harness.step();
+}
+
+#[test]
+fn notes_show_while_typing_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut harness, _clock, _fake) = open(dir.path());
+    click(&mut harness, LOGIN);
+    click(&mut harness, "Edit");
+    assert!(!painted(&harness, NOTES), "dots to begin with");
+    harness.get_by_label("Show while typing").scroll_to_me();
+    harness.run();
+    click(&mut harness, "Show while typing");
+    assert!(painted(&harness, NOTES));
+    assert!(!painted(&harness, "EXAMPLE-pass"), "only the notes");
+
+    // The cursor is already in the notes.
+    harness.event(Event::Text(" more".to_owned()));
+    harness.run();
+    assert!(painted(&harness, "EXAMPLE-notes more"));
+    assert!(!in_nodes(&harness, "EXAMPLE"), "never for screen readers");
+
+    // Another window hides them, and coming back does not show them again.
+    set_focused(&mut harness, false);
+    assert!(!painted(&harness, NOTES));
+    set_focused(&mut harness, true);
+    harness.run();
+    assert!(!painted(&harness, NOTES));
+
+    click(&mut harness, "Show while typing");
+    click(&mut harness, "Hide while typing");
+    assert!(!painted(&harness, NOTES));
+    click(&mut harness, "Show while typing");
+    click(&mut harness, "Save");
+    let item = on_disk(dir.path(), LOGIN).unwrap();
+    let ItemData::Login { notes, .. } = item.data() else {
+        panic!("a login");
+    };
+    assert_eq!(notes.expose(), "EXAMPLE-notes more");
+
+    // The next form starts hidden.
+    click(&mut harness, NOTE);
+    click(&mut harness, "Edit");
+    assert!(!painted(&harness, "EXAMPLE-body"));
+    click(&mut harness, "Show while typing");
+    assert!(painted(&harness, "EXAMPLE-body"));
+}
+
 // ---- Trash ----
 
 #[test]

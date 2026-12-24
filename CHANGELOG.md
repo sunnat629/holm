@@ -19,6 +19,8 @@ All notable changes are listed here. The format follows
 - A password generator, as its own page and inside the login form.
 - Settings: automatic lock, clipboard clearing, lock on sleep, categories, and the master
   password. A less strict setting needs the master password.
+- "Show while typing" under the notes in a form. Off by default; the notes hide again when
+  the window loses focus, and when the form closes.
 - Copy buttons for a login's username and web addresses.
 - Keyboard: Cmd (Ctrl) with F, N, E, S, G and the comma.
 
