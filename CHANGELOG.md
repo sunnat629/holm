@@ -5,6 +5,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The workspace builds on Windows and Linux again. `holm-gui` failed to compile there,
+  because its message table used a module that was built on macOS only.
+
 ## [0.5.0] - 2026-11-07
 
 The first open-source release. Holm now keeps less secret data in memory, stores each secret

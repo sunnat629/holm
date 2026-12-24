@@ -87,6 +87,10 @@ enum Step {
     /// Runs, then the next step answers.
     Run(Box<dyn FnOnce()>),
     /// Ctrl-C at the prompt.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only the Unix tests press Ctrl-C")
+    )]
     CtrlC,
     /// The computer sleeps this many seconds while the prompt waits with nothing
     /// typed. If the prompt's interrupt fires, it answers `Ok(None)`; if not, the

@@ -149,7 +149,9 @@ fn io_err(e: io::Error) -> StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::mpsc;
+    #[cfg(unix)]
     use std::time::Duration;
 
     fn kind(e: StoreError) -> Option<ErrorKind> {
