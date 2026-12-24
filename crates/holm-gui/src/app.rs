@@ -361,13 +361,14 @@ impl HolmApp {
             return;
         };
         let outcome = session.lock();
+        let typed = matches!(&self.screen, Screen::Vault(view) if view.has_unsaved_form());
         let clear_note = self.run_pending_clear();
         self.screen = Screen::Unlock(UnlockForm::new());
         self.focus = FieldFocus::None;
         self.forget_text_state = true;
         let note = LockNote {
             reason,
-            discarded_unsaved: outcome.discarded_unsaved,
+            discarded_unsaved: outcome.discarded_unsaved || typed,
         };
         let mut line = messages::lock_line(&note, auto_lock);
         // Only a failed clear matters here: the password is still on the clipboard.
@@ -659,7 +660,15 @@ impl HolmApp {
                     }
                 }
                 Some(VaultAction::Lock) => self.request_lock(),
-                Some(VaultAction::SaveAndLock) => self.save_and_lock(),
+                Some(VaultAction::SaveAndLock) => self.save_and_lock(ui.ctx()),
+                Some(VaultAction::ChangePassword(current, new)) => self.start(
+                    ui.ctx(),
+                    Job::ChangePassword {
+                        current,
+                        new,
+                        params: kdf,
+                    },
+                ),
                 Some(VaultAction::LockAnyway) => self.lock(LockReason::Manual),
                 Some(VaultAction::ChooseFile(kind)) => self.choose_file(ui.ctx(), kind),
             }
@@ -670,32 +679,43 @@ impl HolmApp {
             return;
         }
         let job = egui::CentralPanel::default()
-            .show(ui, |ui| match screen {
-                Screen::Create(form) => form
-                    .show(ui, &mut io)
-                    .map(|password| Job::Create(password, kdf)),
-                Screen::Unlock(form) => form
-                    .show(ui, &mut io, &throttle, lock_line)
-                    .map(Job::Unlock),
-                Screen::Working { job, .. } => {
-                    ui.heading(match job {
-                        JobKind::Create => "Creating your vault. This takes a moment.",
-                        JobKind::Unlock => "Unlocking. This takes a moment.",
-                        JobKind::Add | JobKind::Update | JobKind::Save => "Saving.",
-                        JobKind::DeleteBackup => "Deleting the old copy.",
-                        JobKind::PreviewImport => "Reading the file.",
-                        JobKind::Import => "Importing. This takes a moment.",
-                        JobKind::Export => "Exporting. This takes a moment.",
-                        JobKind::Backup => "Writing the backup. This takes a moment.",
-                        JobKind::RevealPhrase => "Checking the password. This takes a moment.",
-                    });
-                    None
-                }
-                Screen::Vault(_) => None,
-                Screen::Fatal(text) => {
-                    ui.label(*text);
-                    None
-                }
+            .show(ui, |ui| {
+                centred(ui, |ui| match screen {
+                    Screen::Create(form) => form
+                        .show(ui, &mut io)
+                        .map(|password| Job::Create(password, kdf)),
+                    Screen::Unlock(form) => form
+                        .show(ui, &mut io, &throttle, lock_line)
+                        .map(Job::Unlock),
+                    Screen::Working { job, .. } => {
+                        ui.heading(match job {
+                            JobKind::Create => "Creating your vault. This takes a moment.",
+                            JobKind::Unlock => "Unlocking. This takes a moment.",
+                            JobKind::Add | JobKind::Update | JobKind::Save => "Saving.",
+                            JobKind::DeleteBackup => "Deleting the old copy.",
+                            JobKind::PreviewImport => "Reading the file.",
+                            JobKind::Import => "Importing. This takes a moment.",
+                            JobKind::Export => "Exporting. This takes a moment.",
+                            JobKind::Backup => "Writing the backup. This takes a moment.",
+                            JobKind::RevealPhrase => "Checking the password. This takes a moment.",
+                            JobKind::Favourite
+                            | JobKind::Trash
+                            | JobKind::Restore
+                            | JobKind::Settings
+                            | JobKind::Category => "Saving.",
+                            JobKind::Delete => "Deleting.",
+                            JobKind::ChangePassword => {
+                                "Changing the master password. This takes a moment."
+                            }
+                        });
+                        None
+                    }
+                    Screen::Vault(_) => None,
+                    Screen::Fatal(text) => {
+                        ui.label(*text);
+                        None
+                    }
+                })
             })
             .inner;
         self.focus = io.focus;
@@ -750,9 +770,10 @@ impl HolmApp {
     }
 
     /// A manual lock (the Lock button or Cmd+L): locks at once, or opens the dialog
-    /// first when the session has unsaved changes.
+    /// first when the session or the open form has unsaved changes.
     fn request_lock(&mut self) {
-        if self.session.as_ref().is_some_and(Session::is_dirty) {
+        let typed = matches!(&self.screen, Screen::Vault(view) if view.has_unsaved_form());
+        if typed || self.session.as_ref().is_some_and(Session::is_dirty) {
             if let Screen::Vault(view) = &mut self.screen {
                 view.ask_before_lock();
             }
@@ -762,8 +783,17 @@ impl HolmApp {
     }
 
     /// The lock dialog's "Save and lock": saves, then locks. A failed save closes the
-    /// dialog, shows the failed-save banner and leaves the vault open.
-    fn save_and_lock(&mut self) {
+    /// dialog, shows the failed-save banner and leaves the vault open. Typed changes in
+    /// the form are saved by the worker, and the lock follows its answer.
+    fn save_and_lock(&mut self, ctx: &egui::Context) {
+        if let Screen::Vault(view) = &mut self.screen
+            && view.has_unsaved_form()
+        {
+            if let Some(job) = view.save_form_then_lock() {
+                self.start(ctx, job);
+            }
+            return;
+        }
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -860,6 +890,7 @@ impl HolmApp {
                 | JobKind::DeleteBackup
                 | JobKind::RevealPhrase
         ) || kind.is_transfer()
+            || kind.is_small_change()
         {
             let mut view = keep.unwrap_or_else(VaultView::new);
             // `tick` skips the idle check while a job runs. Ask now, before the
@@ -876,10 +907,13 @@ impl HolmApp {
                 // A wrong password or a throttled try stays on the gate, never fatal.
                 view.on_phrase_done(&result, phrase, self.ui_clock.monotonic());
             }
+            let lock_now = view.take_lock_now();
             self.screen = Screen::Vault(view);
             self.session = Some(session);
             if expired {
                 self.lock(LockReason::Idle);
+            } else if lock_now {
+                self.lock(LockReason::Manual);
             }
             return;
         }
@@ -921,7 +955,14 @@ impl HolmApp {
                 | JobKind::Import
                 | JobKind::Export
                 | JobKind::Backup
-                | JobKind::RevealPhrase,
+                | JobKind::RevealPhrase
+                | JobKind::Favourite
+                | JobKind::Trash
+                | JobKind::Restore
+                | JobKind::Delete
+                | JobKind::Settings
+                | JobKind::ChangePassword
+                | JobKind::Category,
                 Err(_),
             ) => Screen::Fatal(messages::WORKER_LOST),
         };
@@ -1008,6 +1049,22 @@ impl eframe::App for HolmApp {
             }
         }
     }
+}
+
+/// Draws `add` in a narrow column in the middle of the window, a little above the centre:
+/// the screens with one thing to do.
+fn centred<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    const WIDTH: f32 = 400.0;
+    let area = ui.available_rect_before_wrap();
+    let width = area.width().min(WIDTH);
+    let left = area.center().x - width / 2.0;
+    let top = area.top() + area.height() * 0.16;
+    let column = egui::Rect::from_min_max(
+        egui::pos2(left, top),
+        egui::pos2(left + width, area.bottom()),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(column), add)
+        .inner
 }
 
 #[cfg(test)]

@@ -264,7 +264,10 @@ pub fn harness(app: HolmApp) -> Harness<'static, HolmApp> {
 /// [`harness`] with `window` as the app's window.
 pub fn harness_with_window(app: HolmApp, window: FakeWindow) -> Harness<'static, HolmApp> {
     Harness::builder()
-        .with_context_setup(holm_gui::fonts::install_fonts)
+        .with_context_setup(|ctx: &eframe::egui::Context| {
+            holm_gui::fonts::install_fonts(ctx);
+            holm_gui::theme::install(ctx);
+        })
         .with_size([900.0, 600.0])
         .build_ui_state(
             move |ui, app: &mut HolmApp| {
@@ -353,4 +356,12 @@ pub fn new_login(harness: &mut egui_kittest::Harness<'static, holm_gui::app::Hol
     harness.get_by_label("New").click();
     harness.run();
     harness.get_by_label("Login").click();
+}
+
+/// Opens the Settings page from the menu, where Import, Export and Back up are.
+pub fn open_settings(harness: &mut egui_kittest::Harness<'static, holm_gui::app::HolmApp>) {
+    use egui_kittest::kittest::Queryable;
+    harness.get_by_label("Settings").click();
+    harness.run();
+    let _ = harness.get_by_label("Change master password\u{2026}");
 }

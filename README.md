@@ -48,6 +48,7 @@ Windows and Linux are not supported yet. [docs/BUILD-WINDOWS.md](docs/BUILD-WIND
 1. Open Holm and choose a master password. The strength meter shows how it holds up. If you forget it, nobody can recover your vault, including us.
 2. Use **New** to add a login, note, crypto address or recovery phrase.
 3. Click an item to see it. Passwords stay hidden until you reveal or copy them.
+4. **Settings** has backup, import, export, the automatic lock and your master password.
 
 The same from a terminal:
 

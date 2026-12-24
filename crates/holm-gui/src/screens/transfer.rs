@@ -411,23 +411,22 @@ fn dialect_text(dialect: Dialect) -> &'static str {
 impl ImportForm {
     fn show(&mut self, ui: &mut egui::Ui, io: &mut FieldIo<'_>) -> Option<TransferAction> {
         ui.heading("Import");
-        ui.label("Type the path of a CSV or JSON file. Holm reads it and shows a preview before it adds anything.");
+        ui.label("Choose a CSV or JSON file, or type its path. Holm reads it and shows a preview before it adds anything.");
         ui.add_space(8.0);
         let mut action = None;
-        ui.horizontal(|ui| {
-            if line_field(ui, io, PATH_LABEL, &mut self.path) {
-                self.error = None;
-            }
-            if ui.button(CHOOSE_LABEL).clicked() {
-                action = Some(TransferAction::Choose(DialogKind::Import));
-            }
-        });
+        if ui.button(CHOOSE_LABEL).clicked() {
+            action = Some(TransferAction::Choose(DialogKind::Import));
+        }
+        ui.add_space(4.0);
+        if line_field(ui, io, PATH_LABEL, &mut self.path) {
+            self.error = None;
+        }
         ui.add_space(8.0);
         let can_read = !self.path.as_str().is_empty();
         let mut refused = false;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(can_read, egui::Button::new(READ_LABEL))
+                .add_enabled(can_read, crate::theme::primary(ui, READ_LABEL))
                 .clicked()
             {
                 match typed_path(self.path.as_str()) {
@@ -488,7 +487,7 @@ impl PreviewState {
         ui.horizontal(|ui| {
             let can = p.logins + p.crypto + p.phrases + p.notes > 0;
             if ui
-                .add_enabled(can, egui::Button::new(IMPORT_LABEL))
+                .add_enabled(can, crate::theme::primary(ui, IMPORT_LABEL))
                 .clicked()
                 && let Some(batch) = self.batch.take()
             {
@@ -505,23 +504,22 @@ impl PreviewState {
 impl BackupForm {
     fn show(&mut self, ui: &mut egui::Ui, io: &mut FieldIo<'_>) -> Option<TransferAction> {
         ui.heading("Back up");
-        ui.label("Type the path for the backup file. It is an encrypted copy of this vault and opens with the same master password. Holm never overwrites a file.");
+        ui.label("Choose where the backup goes, or type a path. It is an encrypted copy of this vault and opens with the same master password. Holm never overwrites a file.");
         ui.add_space(8.0);
         let mut action = None;
-        ui.horizontal(|ui| {
-            if line_field(ui, io, PATH_LABEL, &mut self.path) {
-                self.error = None;
-            }
-            if ui.button(CHOOSE_LABEL).clicked() {
-                action = Some(TransferAction::Choose(DialogKind::Backup));
-            }
-        });
+        if ui.button(CHOOSE_LABEL).clicked() {
+            action = Some(TransferAction::Choose(DialogKind::Backup));
+        }
+        ui.add_space(4.0);
+        if line_field(ui, io, PATH_LABEL, &mut self.path) {
+            self.error = None;
+        }
         ui.add_space(8.0);
         let can = !self.path.is_empty();
         let mut refused = false;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(can, egui::Button::new(BACKUP_LABEL))
+                .add_enabled(can, crate::theme::primary(ui, BACKUP_LABEL))
                 .clicked()
             {
                 match typed_path(self.path.as_str()) {
@@ -564,14 +562,13 @@ impl ExportForm {
         ui.label(EXPORT_WARNING);
         ui.add_space(8.0);
         let mut action = None;
-        ui.horizontal(|ui| {
-            if line_field(ui, io, PATH_LABEL, &mut self.path) {
-                self.error = None;
-            }
-            if ui.button(CHOOSE_LABEL).clicked() {
-                action = Some(TransferAction::Choose(DialogKind::Export));
-            }
-        });
+        if ui.button(CHOOSE_LABEL).clicked() {
+            action = Some(TransferAction::Choose(DialogKind::Export));
+        }
+        ui.add_space(4.0);
+        if line_field(ui, io, PATH_LABEL, &mut self.path) {
+            self.error = None;
+        }
         ui.checkbox(&mut self.confirmed, EXPORT_CONFIRM_LABEL);
         let field = io.secret_field(
             ui,
@@ -586,7 +583,10 @@ impl ExportForm {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let clicked = ui
-                .add_enabled(self.can_submit(throttle), egui::Button::new(EXPORT_LABEL))
+                .add_enabled(
+                    self.can_submit(throttle),
+                    crate::theme::primary(ui, EXPORT_LABEL),
+                )
                 .clicked();
             if (clicked || field.submitted) && self.can_submit(throttle) {
                 // Check the path first: the password stays typed if it is refused.

@@ -442,6 +442,7 @@ impl FieldEditor {
     }
 
     /// Number of draft rows.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }

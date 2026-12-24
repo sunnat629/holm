@@ -449,17 +449,14 @@ fn phrase_copy_only_while_revealed() {
 }
 
 #[test]
-fn edit_hidden_for_non_login() {
+fn every_type_can_be_edited() {
     let dir = tempfile::tempdir().unwrap();
     let (mut harness, _clock, _fake) = open(dir.path());
-    for title in [WALLET, PHRASE, NOTE] {
+    for title in [LOGIN, WALLET, PHRASE, NOTE] {
         select(&mut harness, title);
-        assert!(harness.query_by_label("Edit").is_none(), "{title}");
-        let _ = harness.get_by_label(messages::EDIT_IN_CLI);
+        let _ = harness.get_by_label("Edit");
+        let _ = harness.get_by_label("Move to Trash");
     }
-    select(&mut harness, LOGIN);
-    let _ = harness.get_by_label("Edit");
-    assert!(harness.query_by_label(messages::EDIT_IN_CLI).is_none());
 }
 
 #[test]

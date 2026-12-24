@@ -64,7 +64,7 @@ mod macos {
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("Holm")
-                .with_inner_size([900.0, 600.0])
+                .with_inner_size([1000.0, 680.0])
                 // An empty icon on purpose. With no icon set, eframe 0.37 would load its own
                 // egui logo and apply it as the app icon at runtime, which hides the bundle's
                 // Holm.icns in the Dock. eframe treats an empty `IconData` as "none" and skips
@@ -110,6 +110,7 @@ mod macos {
             options,
             Box::new(|cc| {
                 holm_gui::fonts::install_fonts(&cc.egui_ctx);
+                holm_gui::theme::install(&cc.egui_ctx);
                 let app = HolmApp::new(AppConfig {
                     vault_path,
                     kdf: KdfParams::DEFAULT,

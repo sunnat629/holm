@@ -205,8 +205,6 @@ pub const EYE_LABEL: &str = "Show password while held";
 /// Label of the password field that guards a recovery phrase. A field label, not a
 /// status line, so it stays out of `ALL`.
 pub const PHRASE_PASSWORD_LABEL: &str = "Master password to show the phrase";
-/// Shown in place of Edit for items the app can't edit yet.
-pub const EDIT_IN_CLI: &str = "Edit this item with the holm command for now.";
 /// The phrase could not be shown for a reason other than the password.
 pub const PHRASE_FAILED: &str = "Holm couldn't show this phrase.";
 /// The password typed at the phrase gate is not the master password. The vault is open,
@@ -266,14 +264,87 @@ pub const MOVE_DOWN: &str = "Move down";
 pub const PRESET_LABEL: &str = "Preset";
 /// Name of a custom field's optional reminder date, kept apart from a `Date` value.
 pub const REMIND_ON: &str = "Remind on";
-/// Button that opens the custom field editor on an item whose built-in fields are
-/// edited with the holm command.
-pub const EDIT_FIELDS: &str = "Edit fields";
+
+/// Name of the Generator page, and of its entry in the menu.
+pub const GENERATOR_LABEL: &str = "Password generator";
+/// Name of the Settings page, and of its entry in the menu.
+pub const SETTINGS_LABEL: &str = "Settings";
+/// First line of the Generator page.
+pub const GENERATOR_INTRO: &str =
+    "Holm makes a password nobody can guess. Copy it to where you need it.";
+/// The password choices allow no character at all.
+pub const MAKER_NOTHING_ON: &str = "Turn on at least one kind of character.";
+/// The password choices would give a weak password.
+pub const MAKER_TOO_EASY: &str =
+    "That would be too easy to guess. Make it longer, or turn on more kinds of characters.";
+/// No password could be made for another reason.
+pub const MAKER_FAILED: &str =
+    "Holm couldn't make a password with these choices. Change them and try again.";
+/// Under the empty phrase box while an item is edited.
+pub const PHRASE_KEPT: &str =
+    "Leave this empty to keep the saved phrase. Type a new one to replace it.";
+/// The question asked before typed changes would be lost.
+pub const UNSAVED_ON_LEAVE: &str = "You have changes that are not saved yet.";
+/// The line after an item went to Trash, next to the Undo button.
+pub const MOVED_TO_TRASH: &str = "Moved to Trash. You can still get it back.";
+/// The line after an item came back from Trash.
+pub const RESTORED: &str = "Restored. The item is back in your list.";
+/// The line after trashed items were deleted for good.
+pub const DELETED_FOREVER: &str = "Deleted.";
+/// Shown in place of a trashed item's values.
+pub const IN_TRASH: &str = "This item is in Trash. Restore it to see or change it.";
+/// The Trash list has no items.
+pub const TRASH_EMPTY: &str = "Trash is empty.";
+/// The list has no rows because of the search or the filters.
+pub const NO_MATCH: &str = "Nothing matches. Try another word, or select All items.";
+/// Asked before one trashed item is deleted for good.
+pub const DELETE_ONE_QUESTION: &str = "Delete this item forever? You can't undo this.";
+/// Asked before Trash is emptied.
+pub const DELETE_ALL_QUESTION: &str = "Delete everything in Trash forever? You can't undo this.";
+/// What deleting for good does not do.
+pub const DELETE_LIMIT: &str = "Backups and older copies of the vault still hold what you delete.";
+/// Asked before a category is deleted.
+pub const DELETE_CATEGORY_QUESTION: &str =
+    "Delete this category? Its items stay, with no category.";
+/// Above the password field when a setting gets weaker.
+pub const SETTING_WEAKER: &str = "This makes Holm less strict, so it needs your master password.";
+/// The line after a setting changed.
+pub const SETTINGS_SAVED: &str = "Settings saved.";
+/// A setting could not be changed.
+pub const SETTINGS_FAILED: &str = "Holm couldn't change the settings. Nothing was changed.";
+/// The password typed to confirm a change is wrong.
+pub const NOT_THE_MASTER: &str = "That isn't your master password. Nothing was changed.";
+/// The new category name is in use.
+pub const CATEGORY_TAKEN: &str = "You already have a category with that name.";
+/// No more categories fit.
+pub const CATEGORY_TOO_MANY: &str = "The vault holds the most categories it can.";
+/// A category could not be changed.
+pub const CATEGORY_FAILED: &str = "Holm couldn't change the categories. Nothing was changed.";
+/// First line of the change password page.
+pub const CHANGE_PASSWORD_INTRO: &str =
+    "Pick a new master password. Holm can't recover it, so write it down and keep it safe.";
+/// The master password was changed and saved.
+pub const PASSWORD_CHANGED: &str = "Your master password is changed. Older backups still open with the old one, so make a new backup now.";
+/// The master password was not changed.
+pub const PASSWORD_CHANGE_FAILED: &str =
+    "Holm couldn't change the master password. The old one still works.";
+/// The new password may or may not be on disk.
+pub const PASSWORD_CHANGE_UNCERTAIN: &str = "Holm couldn't confirm that the new master password was saved. Select Try again. Until that works, keep both passwords.";
+/// Next to the backup button.
+pub const BACKUP_HINT: &str = "A backup is a locked copy of your vault. Keep it on another disk.";
+/// Next to the import button.
+pub const IMPORT_HINT: &str = "Bring in passwords from another app or browser.";
+/// Next to the export button.
+pub const EXPORT_HINT: &str =
+    "Write your logins to a file anyone can read. Use this only to move to another app.";
+/// Shown in place of an item while the vault holds nothing.
+pub const VAULT_IS_EMPTY: &str =
+    "Your vault is empty. Add your first login, or bring in passwords from another app.";
 
 /// The labels in `ALL`: plain text, but names rather than sentences, so they have no
 /// closing period.
 #[cfg(test)]
-const LABELS: [&str; 10] = [
+const LABELS: [&str; 11] = [
     CHIP_EXPIRING,
     ADD_FIELD,
     REMOVE_FIELD,
@@ -281,14 +352,15 @@ const LABELS: [&str; 10] = [
     MOVE_DOWN,
     PRESET_LABEL,
     REMIND_ON,
-    EDIT_FIELDS,
     BACKUP_DELETE_LABEL,
     BACKUP_LATER_LABEL,
+    GENERATOR_LABEL,
+    SETTINGS_LABEL,
 ];
 
 /// Every constant above, for the plain-text test.
 #[cfg(test)]
-const ALL: [&str; 79] = [
+const ALL: [&str; 110] = [
     PATH_NOT_ABSOLUTE,
     WRONG_PASSWORD,
     NOT_ENOUGH_MEMORY,
@@ -356,7 +428,6 @@ const ALL: [&str; 79] = [
     EXPORT_FAILED,
     BACKUP_DONE,
     BACKUP_FAILED,
-    EDIT_IN_CLI,
     PHRASE_FAILED,
     PHRASE_WRONG_PASSWORD,
     LOCKED_SLEEP,
@@ -367,7 +438,39 @@ const ALL: [&str; 79] = [
     MOVE_DOWN,
     PRESET_LABEL,
     REMIND_ON,
-    EDIT_FIELDS,
+    GENERATOR_LABEL,
+    SETTINGS_LABEL,
+    GENERATOR_INTRO,
+    MAKER_NOTHING_ON,
+    MAKER_TOO_EASY,
+    MAKER_FAILED,
+    PHRASE_KEPT,
+    UNSAVED_ON_LEAVE,
+    MOVED_TO_TRASH,
+    RESTORED,
+    DELETED_FOREVER,
+    IN_TRASH,
+    TRASH_EMPTY,
+    NO_MATCH,
+    DELETE_ONE_QUESTION,
+    DELETE_ALL_QUESTION,
+    DELETE_LIMIT,
+    DELETE_CATEGORY_QUESTION,
+    SETTING_WEAKER,
+    SETTINGS_SAVED,
+    SETTINGS_FAILED,
+    NOT_THE_MASTER,
+    CATEGORY_TAKEN,
+    CATEGORY_TOO_MANY,
+    CATEGORY_FAILED,
+    CHANGE_PASSWORD_INTRO,
+    PASSWORD_CHANGED,
+    PASSWORD_CHANGE_FAILED,
+    PASSWORD_CHANGE_UNCERTAIN,
+    BACKUP_HINT,
+    IMPORT_HINT,
+    EXPORT_HINT,
+    VAULT_IS_EMPTY,
 ];
 
 /// Why the vault locked.
@@ -527,6 +630,44 @@ pub fn phrase_error(e: &CoreError) -> &'static str {
     }
 }
 
+/// The line for a refused settings change.
+#[must_use]
+pub fn settings_error(e: &CoreError) -> &'static str {
+    match e {
+        CoreError::WrongPassword | CoreError::PasswordRequired => NOT_THE_MASTER,
+        CoreError::Throttled { .. } => TOO_MANY_TRIES,
+        CoreError::Vault(VaultError::OutOfMemory) => NOT_ENOUGH_MEMORY,
+        CoreError::Vault(VaultError::TooLargeToSave) => TOO_LARGE_TO_SAVE,
+        _ => SETTINGS_FAILED,
+    }
+}
+
+/// The line for a refused category change.
+#[must_use]
+pub fn category_error(e: &CoreError) -> &'static str {
+    match e {
+        CoreError::Field(e) => field_error(e),
+        CoreError::CategoryNameTaken => CATEGORY_TAKEN,
+        CoreError::TooManyCategories => CATEGORY_TOO_MANY,
+        CoreError::Vault(VaultError::TooLargeToSave) => TOO_LARGE_TO_SAVE,
+        _ => CATEGORY_FAILED,
+    }
+}
+
+/// The line for a master password change that did not happen, or may not have.
+#[must_use]
+pub fn change_password_error(e: &CoreError) -> &'static str {
+    match e {
+        CoreError::WrongPassword => NOT_THE_MASTER,
+        CoreError::Throttled { .. } => TOO_MANY_TRIES,
+        CoreError::WeakPassword(_) => WEAK_PASSWORD,
+        CoreError::PasswordChangeUncertain(_) => PASSWORD_CHANGE_UNCERTAIN,
+        CoreError::DamagedItem(_) => ITEM_DAMAGED,
+        CoreError::Vault(VaultError::OutOfMemory) => NOT_ENOUGH_MEMORY,
+        _ => PASSWORD_CHANGE_FAILED,
+    }
+}
+
 /// The start-up text for an error from `ensure_vault_dir`: [`DIR_PERMISSIONS`] for a
 /// folder open to other users, else [`DIR_ERROR`].
 #[must_use]
@@ -577,8 +718,17 @@ pub fn idle_warning(left: Duration) -> String {
     format!("Locking in {} s because of no activity.", ceil_secs(left))
 }
 
+/// The amber line before an idle lock while typed changes are not saved.
+#[must_use]
+pub fn idle_warning_unsaved(left: Duration) -> String {
+    format!(
+        "Locking in {} s because of no activity. Changes you have not saved will be lost.",
+        ceil_secs(left)
+    )
+}
+
 /// `d` as "1 minute", "5 minutes" or, when it is not whole minutes, "90 seconds".
-fn in_words(d: Duration) -> String {
+pub(crate) fn in_words(d: Duration) -> String {
     let secs = d.as_secs();
     match (secs / 60, secs % 60) {
         (1, 0) => "1 minute".to_owned(),

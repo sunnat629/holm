@@ -238,23 +238,34 @@ fn open_vault(dir: &Path) -> Harness<'static, HolmApp> {
     harness
 }
 
-/// The toolbar buttons today. A later task adds "Back up" to this list.
-const TOOLBAR_LABELS: [&str; 4] = ["Lock", "Import...", "Export...", "New"];
+/// Every entry of the menu on the left, from top to bottom.
+const MENU_LABELS: [&str; 10] = [
+    "All items",
+    "Favourites",
+    "Logins",
+    "Crypto addresses",
+    "Recovery phrases",
+    "Secure notes",
+    "Trash",
+    "Password generator",
+    "Settings",
+    "Lock",
+];
 
 #[test]
-fn toolbar_is_one_row() {
+fn menu_is_one_column() {
     let dir = tempfile::tempdir().unwrap();
     let harness = open_vault(dir.path());
-    let tops: Vec<f32> = TOOLBAR_LABELS
+    let rects: Vec<_> = MENU_LABELS
         .iter()
-        .map(|label| harness.get_by_label(label).rect().min.y)
+        .map(|label| harness.get_by_label(label).rect())
         .collect();
-    for top in &tops {
-        assert!(
-            (top - tops[0]).abs() <= 2.0,
-            "toolbar buttons are not on one row: {tops:?}"
-        );
+    for pair in rects.windows(2) {
+        assert!((pair[0].min.x - pair[1].min.x).abs() <= 2.0, "{rects:?}");
+        assert!(pair[0].max.y <= pair[1].min.y, "{rects:?}");
     }
+    let new = harness.get_by_label("New").rect();
+    assert!(new.min.x > rects[0].min.x, "New is above the list");
 }
 
 #[test]

@@ -292,8 +292,11 @@ impl ItemInput {
     }
 
     /// Like [`ItemInput::validate`], but an empty phrase is allowed: it means "keep the
-    /// stored phrase".
-    pub(crate) fn validate_for_update(&self) -> Result<(), FieldError> {
+    /// stored phrase". For the input of an edit.
+    ///
+    /// # Errors
+    /// Returns the first [`FieldError`] found.
+    pub fn validate_for_update(&self) -> Result<(), FieldError> {
         validate_item(&self.title, &self.data, PhraseRule::EmptyKeeps)?;
         validate_fields(&self.fields)
     }

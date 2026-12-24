@@ -33,10 +33,8 @@
 //! A code is never painted or put in a label. Mark returns a [`Job::SetCodeUsed`]: only
 //! the index changes, no secret is decrypted.
 //!
-//! Crypto addresses, recovery phrases and secure notes keep their built-in fields
-//! read-only, but "Edit fields" opens the item once, builds a [`FieldEditor`] for the
-//! custom fields alone and drops the item.
-//! Save sends [`Job::SetFields`]; Cancel drops the editor, which wipes its buffers.
+//! Every kind of item has Edit, the favourite button and Move to Trash. An item in Trash
+//! shows no value at all, only Restore and Delete forever (which asks first).
 
 use std::time::Duration;
 
@@ -53,7 +51,6 @@ use holm_platform::fs_store::FsStore;
 use zeroize::Zeroizing;
 
 use super::FieldIo;
-use super::fields::FieldEditor;
 use crate::messages;
 use crate::secret_input::{MASTER_CAP, SecretInput};
 use crate::widgets::secret_field::paint_secret;
@@ -70,6 +67,9 @@ pub(crate) const COPY_LABEL: &str = "Copy";
 /// Labels of the notes buttons (logins, crypto addresses and recovery phrases).
 const REVEAL_NOTES: &str = "Reveal notes";
 const COPY_NOTES: &str = "Copy notes";
+/// Labels of the copy buttons of a login's plain lines.
+const COPY_USERNAME: &str = "Copy username";
+const COPY_WEB_ADDRESS: &str = "Copy web address";
 /// Labels of a crypto address's buttons.
 const REVEAL_ADDRESS: &str = "Reveal address";
 const COPY_ADDRESS: &str = "Copy address";
@@ -83,8 +83,16 @@ const REVEAL_PHRASE: &str = "Reveal\u{2026}";
 const SHOW_PHRASE: &str = "Show phrase";
 const COPY_PHRASE: &str = "Copy phrase";
 const CANCEL_LABEL: &str = "Cancel";
-/// Label of the custom field editor's save button.
-const SAVE_FIELDS: &str = "Save";
+/// Label of the button that marks the item a favourite.
+pub(crate) const FAVOURITE_ADD_LABEL: &str = "Add to favourites";
+/// Label of the button that takes the item out of the favourites.
+pub(crate) const FAVOURITE_REMOVE_LABEL: &str = "Remove from favourites";
+/// Label of the button that moves the item to Trash.
+pub(crate) const TRASH_LABEL: &str = "Move to Trash";
+/// Label of the button that takes the item out of Trash.
+pub(crate) const RESTORE_LABEL: &str = "Restore item";
+/// Label of the button that asks before the item is deleted for good.
+pub(crate) const DELETE_LABEL: &str = "Delete forever\u{2026}";
 /// Label of a recovery code's button that marks it used.
 pub(crate) const MARK_USED: &str = "Mark used";
 /// Label of a recovery code's button that marks it unused again.
@@ -144,9 +152,12 @@ impl RevealField {
 pub(crate) enum ItemAction {
     /// Nothing.
     None,
-    /// Open the login form for this item.
+    /// Open the form for this item.
     Edit,
-    /// Work for the worker: the phrase check, or a code mark.
+    /// Ask before this trashed item is deleted for good.
+    DeleteForever,
+    /// Work for the worker: the phrase check, a code mark, the favourite flag, or the way
+    /// into and out of Trash.
     Job(Job),
 }
 
@@ -178,8 +189,6 @@ pub(crate) struct ItemView {
     copy_note: Option<String>,
     /// The fixed line after a reveal, copy or edit that could not open the item.
     error: Option<&'static str>,
-    /// The open custom field editor of a non-login item. Wipes itself on drop.
-    fields: Option<FieldEditor>,
 }
 
 impl ItemView {
@@ -191,7 +200,6 @@ impl ItemView {
             gate_error: None,
             copy_note: None,
             error: None,
-            fields: None,
         }
     }
 
@@ -251,16 +259,11 @@ impl ItemView {
     pub(crate) fn buffers_empty(&self) -> bool {
         self.text(RevealField::Phrase).is_none()
             && self.phrase_gate.as_ref().is_none_or(SecretInput::is_empty)
-            && self.fields.is_none()
     }
 
-    /// Characters typed into the gate's field and the field editor's secret buffers.
+    /// Characters typed into the gate's field.
     pub(crate) fn secret_char_count(&self) -> usize {
         self.phrase_gate.as_ref().map_or(0, SecretInput::char_count)
-            + self
-                .fields
-                .as_ref()
-                .map_or(0, FieldEditor::secret_char_count)
     }
 
     /// Sets or clears the line under the Copy buttons.
@@ -329,8 +332,10 @@ pub(crate) fn show_item(
     };
     ui.heading(crate::fonts::display(entry.title()).as_ref());
     ui.add_space(8.0);
+    if entry.trashed().is_some() {
+        return trashed_item(ui, cx.id);
+    }
     let mut action = ItemAction::None;
-    let is_login = matches!(entry.public(), PublicView::Login { .. });
     match entry.public() {
         PublicView::Login {
             username,
@@ -338,9 +343,9 @@ pub(crate) fn show_item(
             has_password,
             has_notes,
         } => {
-            ui.label(format!("Username: {username}"));
-            if let Some(url) = urls.first() {
-                ui.label(format!("Web address: {url}"));
+            plain_row(ui, view, io, "Username: ", username, COPY_USERNAME);
+            for url in urls {
+                plain_row(ui, view, io, "Web address: ", url, COPY_WEB_ADDRESS);
             }
             ui.add_space(4.0);
             if has_password {
@@ -384,11 +389,7 @@ pub(crate) fn show_item(
             }
         }
     }
-    if view.fields.is_some() {
-        if let Some(job) = edit_fields(ui, cx.id, view, io) {
-            action = ItemAction::Job(job);
-        }
-    } else if let Some(job) = custom_rows(ui, &cx, &entry, view, io) {
+    if let Some(job) = custom_rows(ui, &cx, &entry, view, io) {
         action = ItemAction::Job(job);
     }
     if let Some(note) = &view.copy_note {
@@ -398,54 +399,58 @@ pub(crate) fn show_item(
         ui.label(error);
     }
     ui.add_space(8.0);
-    if is_login {
+    ui.horizontal_wrapped(|ui| {
         if ui.button(EDIT_LABEL).clicked() {
             action = ItemAction::Edit;
         }
-    } else {
-        ui.label(messages::EDIT_IN_CLI);
-        if view.fields.is_none() && ui.button(messages::EDIT_FIELDS).clicked() {
-            // Nothing stays revealed under the editor. The item opens once, for the
-            // editor's draft, and drops at the end of this block.
-            view.hide();
-            match session.open_item(cx.id) {
-                Ok(item) => {
-                    view.error = None;
-                    view.fields = FieldEditor::from_fields(item.fields());
-                }
-                Err(e) => view.error = Some(messages::item_error(&e)),
-            }
+        let on = entry.favourite();
+        let label = if on {
+            FAVOURITE_REMOVE_LABEL
+        } else {
+            FAVOURITE_ADD_LABEL
+        };
+        if ui.button(label).clicked() {
+            action = ItemAction::Job(Job::SetFavourite { id: cx.id, on: !on });
         }
-    }
+        if ui.button(TRASH_LABEL).clicked() {
+            action = ItemAction::Job(Job::Trash(cx.id));
+        }
+    });
     action
 }
 
-/// The open custom field editor with Save and Cancel. Returns the save job when the
-/// draft builds; the editor then closes. A broken rule keeps the draft and its line.
-fn edit_fields(
+/// One line that is not secret, with its own Copy button while it holds something. The
+/// copy goes through Holm's clipboard and is cleared like any other.
+fn plain_row(
     ui: &mut egui::Ui,
-    id: ItemId,
     view: &mut ItemView,
     io: &mut FieldIo<'_>,
-) -> Option<Job> {
-    let editor = view.fields.as_mut()?;
-    ui.add_space(4.0);
-    editor.show(ui, io);
-    let mut save = false;
-    let mut cancel = false;
-    ui.horizontal(|ui| {
-        save = ui.button(SAVE_FIELDS).clicked();
-        cancel = ui.button(CANCEL_LABEL).clicked();
+    name: &'static str,
+    value: &str,
+    label: &'static str,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!("{name}{value}"));
+        if !value.is_empty() && ui.button(label).clicked() {
+            copy(io, value, &mut view.copy_note);
+        }
     });
-    if cancel {
-        view.fields = None;
-        return None;
-    }
-    if save && let Ok(fields) = editor.build() {
-        view.fields = None;
-        return Some(Job::SetFields(id, fields));
-    }
-    None
+}
+
+/// An item in Trash: no value shows, only the two ways out.
+fn trashed_item(ui: &mut egui::Ui, id: ItemId) -> ItemAction {
+    let mut action = ItemAction::None;
+    ui.label(messages::IN_TRASH);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if ui.button(RESTORE_LABEL).clicked() {
+            action = ItemAction::Job(Job::Restore(id));
+        }
+        if ui.button(DELETE_LABEL).clicked() {
+            action = ItemAction::DeleteForever;
+        }
+    });
+    action
 }
 
 /// The words and buttons of one secret row. `name` is a fixed name or a custom field's
@@ -734,7 +739,7 @@ fn phrase_rows(
 }
 
 /// "Visible · hides in N s", rounded up to whole seconds.
-fn countdown(ui: &mut egui::Ui, until: Duration, now: Duration) {
+pub(super) fn countdown(ui: &mut egui::Ui, until: Duration, now: Duration) {
     let left = until.saturating_sub(now);
     let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
     ui.label(format!("Visible \u{b7} hides in {secs} s"));
@@ -742,7 +747,7 @@ fn countdown(ui: &mut egui::Ui, until: Duration, now: Duration) {
 
 /// Copies `text` through Holm's clipboard (concealed, never egui's `copy_text`) and
 /// hands a wiping copy to the app, which schedules the clear. Sets the line after it.
-fn copy(io: &mut FieldIo<'_>, text: &str, note: &mut Option<String>) {
+pub(super) fn copy(io: &mut FieldIo<'_>, text: &str, note: &mut Option<String>) {
     *note = Some(match io.clipboard.set(text) {
         Ok(()) => {
             io.copied = Some(Zeroizing::new(text.to_owned()));
@@ -1001,17 +1006,6 @@ mod tests {
         assert!(!view.is_revealed());
         assert!(view.error.is_some());
         assert_eq!(RevealField::Custom(3).shows_for(), secs(30));
-    }
-
-    #[test]
-    fn field_editor_counts_and_drops() {
-        let mut view = ItemView::new();
-        assert!(view.buffers_empty());
-        view.fields = Some(FieldEditor::new());
-        assert!(!view.buffers_empty());
-        assert_eq!(view.secret_char_count(), 0);
-        view.fields = None;
-        assert!(view.buffers_empty());
     }
 
     #[test]

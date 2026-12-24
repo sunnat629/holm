@@ -116,7 +116,7 @@ fn add_example(harness: &mut Harness<'static, HolmApp>) {
 fn add_login_shows_in_list() {
     let dir = tempfile::tempdir().unwrap();
     let (mut harness, _clock) = open(dir.path());
-    let _ = harness.get_by_label(messages::SELECT_OR_ADD);
+    let _ = harness.get_by_label(messages::VAULT_IS_EMPTY);
     add_example(&mut harness);
     // The list row and the detail heading.
     assert_eq!(count(&harness, ROW_TITLE), 2);

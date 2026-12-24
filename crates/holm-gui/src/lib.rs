@@ -31,6 +31,8 @@ pub mod rows;
 mod screens;
 pub mod secret_input;
 #[cfg(target_os = "macos")]
+pub mod theme;
+#[cfg(target_os = "macos")]
 pub mod widgets;
 #[cfg(target_os = "macos")]
 pub mod worker;

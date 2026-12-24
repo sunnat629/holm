@@ -297,7 +297,15 @@ fn lock_wipes_an_open_form() {
     assert!(!harness.state().secret_buffers_empty());
     harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
     harness.run();
-    assert_locked(&harness, "Locked.");
+    assert_eq!(
+        harness.state().screen_kind(),
+        ScreenKind::Vault,
+        "typed changes are asked about first"
+    );
+    let _ = harness.get_by_label(messages::UNSAVED_ON_LOCK);
+    harness.get_by_label("Lock anyway").click();
+    harness.run();
+    assert_eq!(harness.state().screen_kind(), ScreenKind::Unlock);
     assert_eq!(harness.state().secret_char_count(), 0);
     assert_eq!(nodes_with(&harness, ROW_TITLE), 0);
 }
@@ -808,6 +816,7 @@ fn field_value(harness: &Harness<'static, HolmApp>, label: &str) -> String {
 fn type_in_search_and_import_path(harness: &mut Harness<'static, HolmApp>) {
     type_into(harness, "Search", "EXAMPLE");
     assert_eq!(field_value(harness, "Search"), "EXAMPLE");
+    common::open_settings(harness);
     harness.get_by_label("Import...").click();
     harness.run();
     type_into(harness, "File path", "EXAMPLE");
@@ -833,6 +842,7 @@ fn assert_undo_restores_nothing(harness: &mut Harness<'static, HolmApp>) {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
     assert_eq!(field_value(harness, "Search"), "", "Search undo is empty");
+    common::open_settings(harness);
     harness.get_by_label("Import...").click();
     harness.run();
     harness.get_by_label("File path").click();

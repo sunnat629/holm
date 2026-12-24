@@ -5,6 +5,30 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A menu on the left: all items, favourites, each kind of item, Trash, the password
+  generator, Settings and Lock.
+- Typed changes are never lost by a click. Leaving a form with unsaved changes asks whether
+  to save, discard or keep editing. This covers the Lock button too. An automatic lock still
+  never waits; it warns first, and the unlock screen says when changes were discarded.
+- Every kind of item can be edited in the window, with its notes, category, favourite mark
+  and, for a login, any number of web addresses. Before, only logins could be edited there.
+- Move to Trash with Undo, Restore, Delete forever and Empty Trash. Deleting for good asks
+  first, and Enter never confirms it.
+- A password generator, as its own page and inside the login form.
+- Settings: automatic lock, clipboard clearing, lock on sleep, categories, and the master
+  password. A less strict setting needs the master password.
+- Copy buttons for a login's username and web addresses.
+- Keyboard: Cmd (Ctrl) with F, N, E, S, G and the comma.
+
+### Changed
+
+- New colours, spacing and text sizes, light and dark, as in the design notes.
+- Save and Cancel stay in sight while a long form scrolls.
+- Import, Export and Back up moved from the toolbar to Settings.
+- The whole card in the list can be clicked, not only its title.
+
 ### Fixed
 
 - The workspace builds on Windows and Linux again. `holm-gui` failed to compile there,

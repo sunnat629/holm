@@ -71,6 +71,12 @@ fn open_presets(harness: &mut Harness<'static, HolmApp>) {
         .query_all_by_label(PRESET)
         .rfind(|n| n.accesskit_node().role() == Role::ComboBox)
         .expect("the preset picker")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .query_all_by_label(PRESET)
+        .rfind(|n| n.accesskit_node().role() == Role::ComboBox)
+        .expect("the preset picker")
         .click();
     harness.run();
 }
@@ -106,6 +112,7 @@ fn save_is_reachable_with_ten_fields() {
     );
 
     click(&mut harness, "Cancel");
+    click(&mut harness, "Discard changes");
     assert!(harness.query_by_label("Save").is_none(), "the form closed");
 }
 

@@ -219,6 +219,15 @@ impl SecretInput {
         MasterPassword::new(into_string(self.take_bytes()))
     }
 
+    /// Item text holding a copy of the secret; the buffer keeps its contents. The copy is
+    /// one allocation of exactly the secret's length, wiped when it drops.
+    #[must_use]
+    pub fn to_secret_text(&self) -> SecretText {
+        let mut copy = Vec::with_capacity(self.bytes.len());
+        copy.extend_from_slice(&self.bytes);
+        SecretText::new(into_string(copy))
+    }
+
     /// Moves the secret out as item text, with no copy, and leaves this buffer empty
     /// with a fresh allocation of the same capacity.
     #[must_use]

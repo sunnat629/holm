@@ -62,7 +62,12 @@ fn button(harness: &Harness<'static, HolmApp>, label: &str) -> bool {
         .is_some()
 }
 
+/// Clicks a button. Import, Export and Back up are on the Settings page, so that opens
+/// first for them.
 fn click_button(harness: &mut Harness<'static, HolmApp>, label: &str) {
+    if ["Import...", "Export...", BACKUP_OPEN].contains(&label) && !button(harness, label) {
+        common::open_settings(harness);
+    }
     harness.get_by_role_and_label(Role::Button, label).click();
     harness.run();
 }

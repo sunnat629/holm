@@ -90,7 +90,9 @@ pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
 /// Draws a small filled dot of `colour`, 8 points across, for a category chip. It has no
 /// accessibility label of its own, because the chip's label already names the category.
 pub fn chip_dot(ui: &mut egui::Ui, colour: egui::Color32) {
-    let (rect, _response) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+    // As tall as a button, so the dot sits level with its chip on every row.
+    let size = egui::vec2(8.0, ui.spacing().interact_size.y);
+    let (rect, _response) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 4.0, colour);
 }
 

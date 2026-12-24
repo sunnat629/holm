@@ -141,7 +141,7 @@ impl CreateForm {
         ui.add_space(8.0);
         let ready = self.refusal().is_none();
         let clicked = ui
-            .add_enabled(ready, egui::Button::new(CREATE_LABEL))
+            .add_enabled(ready, crate::theme::primary(ui, CREATE_LABEL))
             .clicked();
         if let Some(error) = self.error {
             ui.label(error);

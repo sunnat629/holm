@@ -77,7 +77,10 @@ impl UnlockForm {
         }
         ui.add_space(8.0);
         let clicked = ui
-            .add_enabled(self.can_submit(throttle), egui::Button::new(UNLOCK_LABEL))
+            .add_enabled(
+                self.can_submit(throttle),
+                crate::theme::primary(ui, UNLOCK_LABEL),
+            )
             .clicked();
         if let Some(error) = self.error {
             ui.label(error);

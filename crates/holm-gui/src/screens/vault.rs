@@ -1,11 +1,15 @@
-//! The open vault: the item list on the left, the selected item (or the login form) on
-//! the right.
+//! The open vault, in three columns: where to look (all items, favourites, one kind,
+//! Trash, the password generator, Settings, Lock), the item list, and the detail pane
+//! (the selected item, the form, or one of the pages).
 //!
 //! The rows are built once from the session and owned here, so a frame never walks the
 //! vault. All vault work (add, update, save) leaves as a [`Job`] for the worker thread,
 //! and a lock request leaves as a [`VaultAction`] for the app. Locking drops this view,
-//! so its rows, any open form (whose secret buffer wipes on drop) and the item view
+//! so its rows, any open form (whose secret buffers wipe on drop) and the item view
 //! (its reveal state, phrase gate and revealed phrase) all go with it.
+//!
+//! Every way out of the detail pane goes through [`VaultView::go`]. While the form holds
+//! typed changes it asks first, so a click elsewhere never loses them.
 
 use core::fmt;
 use std::time::Duration;
@@ -16,18 +20,22 @@ use holm_core::category::{Category, CategoryId};
 use holm_core::envelope::VaultError;
 use holm_core::error::CoreError;
 use holm_core::fields::{CalendarDate, from_unix_secs};
-use holm_core::item::{ItemData, ItemId, ItemInput, ItemType, Timestamp};
-use holm_core::search::{CategoryFilter, ItemSummary, Query};
+use holm_core::item::{ItemId, ItemInput, ItemType, Timestamp};
+use holm_core::search::{CategoryFilter, ItemSummary, Query, View};
 use holm_core::session::Session;
+use holm_core::settings::Settings;
 use holm_core::text::{SecretText, Text};
 use holm_core::throttle::ThrottleStatus;
+use holm_crypto::MasterPassword;
 use holm_platform::fs_store::FsStore;
 use zeroize::Zeroizing;
 
 use super::FieldIo;
 use super::backup_prompt::{BackupChoice, show_backup_prompt};
+use super::generator::GeneratorPage;
 use super::item_view::{ItemAction, ItemView, show_item};
-use super::login_form::{FormAction, LineBuf, LoginForm, NewKind, line_field};
+use super::login_form::{FormAction, LineBuf, LoginForm, NewKind, line_field_inner};
+use super::settings::{PasswordAction, PasswordPage, SettingsAction, SettingsPage};
 use super::transfer::{CHOOSING_FILE, Transfer, TransferAction};
 use crate::file_dialog::DialogKind;
 use crate::fonts::display;
@@ -37,6 +45,8 @@ use crate::widgets::avatar::{avatar, avatar_colour, avatar_letter, chip_dot};
 use crate::worker::{Job, JobKind, TransferResult};
 use holm_platform::transfer::TransferError;
 
+/// Width of the menu on the left, in points.
+const MENU_WIDTH: f32 = 176.0;
 /// Label of the new-item menu.
 pub(crate) const NEW_LABEL: &str = "New";
 /// The new-item menu's entries.
@@ -62,10 +72,87 @@ pub(crate) const SEARCH_LABEL: &str = "Search";
 pub(crate) const CHIP_ALL: &str = "All";
 /// Label of the chip that shows items with no category.
 pub(crate) const CHIP_NONE: &str = "No category";
-/// Label of the import button.
-pub(crate) const IMPORT_OPEN_LABEL: &str = "Import...";
-/// Label of the export button.
-pub(crate) const EXPORT_OPEN_LABEL: &str = "Export...";
+/// The places in the menu that pick what the list shows, in order.
+const SECTIONS: [(&str, Section); 7] = [
+    ("All items", Section::All),
+    ("Favourites", Section::Favourites),
+    ("Logins", Section::Kind(ItemType::Login)),
+    ("Crypto addresses", Section::Kind(ItemType::CryptoAddress)),
+    ("Recovery phrases", Section::Kind(ItemType::RecoveryPhrase)),
+    ("Secure notes", Section::Kind(ItemType::SecureNote)),
+    ("Trash", Section::Trash),
+];
+/// Label of the button that saves the form before leaving it.
+pub(crate) const SAVE_CHANGES_LABEL: &str = "Save changes";
+/// Label of the button that leaves the form without saving.
+pub(crate) const DISCARD_CHANGES_LABEL: &str = "Discard changes";
+/// Label of the button that stays in the form.
+pub(crate) const KEEP_EDITING_LABEL: &str = "Keep editing";
+/// Label of the button that takes an item back out of Trash right away.
+pub(crate) const UNDO_LABEL: &str = "Undo";
+/// Label of the button that asks before Trash is emptied.
+pub(crate) const EMPTY_TRASH_LABEL: &str = "Empty Trash\u{2026}";
+/// Labels of the confirm dialogs' buttons. Each names what it does.
+pub(crate) const DELETE_FOREVER_LABEL: &str = "Delete forever";
+pub(crate) const DELETE_ALL_LABEL: &str = "Delete all forever";
+pub(crate) const DELETE_CATEGORY_LABEL: &str = "Delete category";
+/// Label of the empty vault's button for a first login.
+pub(crate) const ADD_FIRST_LABEL: &str = "Add a login";
+/// Label of the empty vault's import button.
+pub(crate) const IMPORT_FIRST_LABEL: &str = "Import passwords";
+
+/// What the list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    /// Every item that is not in Trash.
+    All,
+    /// The favourites.
+    Favourites,
+    /// One kind of item.
+    Kind(ItemType),
+    /// The items in Trash.
+    Trash,
+}
+
+/// Where the user wants the detail pane to go. Holds no secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Go {
+    /// Show another part of the vault in the list.
+    Section(Section),
+    /// Show an item.
+    Item(ItemId),
+    /// Open the form for the selected item.
+    Edit,
+    /// Open a blank form.
+    New(NewKind),
+    /// Close the form.
+    Close,
+    /// Open the password generator.
+    Generator,
+    /// Open Settings.
+    Settings,
+    /// Open the change password page.
+    ChangePassword,
+    /// Open the import form.
+    Import,
+    /// Open the export form.
+    Export,
+    /// Open the backup form.
+    Backup,
+    /// Lock the vault.
+    Lock,
+}
+
+/// A step that cannot be undone, waiting for the user's yes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Confirm {
+    /// Delete this trashed item.
+    DeleteForever(ItemId),
+    /// Delete everything in Trash.
+    EmptyTrash,
+    /// Delete this category.
+    DeleteCategory(CategoryId),
+}
 
 /// What the open vault asks the app to do.
 pub(crate) enum VaultAction {
@@ -81,6 +168,8 @@ pub(crate) enum VaultAction {
     DismissBackupPrompt,
     /// Open the native file dialog now: the placeholder frame has been painted.
     ChooseFile(DialogKind),
+    /// Change the master password from the first to the second.
+    ChangePassword(MasterPassword, MasterPassword),
 }
 
 /// What the right-hand side shows.
@@ -91,6 +180,12 @@ enum DetailMode {
     View,
     /// The form.
     Edit(Box<LoginForm>),
+    /// The password generator.
+    Generator(Box<GeneratorPage>),
+    /// The Settings page.
+    Settings(Box<SettingsPage>),
+    /// The change password page.
+    Password(Box<PasswordPage>),
 }
 
 /// The open vault's screen state.
@@ -119,6 +214,25 @@ pub(crate) struct VaultView {
     backup_error: Option<&'static str>,
     /// Whether the unsaved-changes dialog of a manual lock is open.
     lock_dialog: bool,
+    /// Where the user wanted to go when the form's typed changes stopped them. The
+    /// dialog that asks about them is open while this is set.
+    leaving: Option<Go>,
+    /// Where to go once the running save of the form is done.
+    after_save: Option<Go>,
+    /// Set when a save that was to be followed by a lock is done.
+    lock_now: bool,
+    /// The UI clock at the last [`tick`](VaultView::tick).
+    clock: Duration,
+    /// Whether the next frame puts the cursor in the search box.
+    focus_search: bool,
+    /// The step that cannot be undone, while its dialog is open.
+    confirm: Option<Confirm>,
+    /// The item just moved to Trash, while Undo is offered.
+    undo: Option<ItemId>,
+    /// The part of the vault the list shows. Reset to All when the view drops on lock.
+    section: Section,
+    /// The section the rows were built with.
+    searched_section: Section,
     /// The search box. Wiped when the view drops on lock.
     search: LineBuf,
     /// The search text the rows were built with.
@@ -150,8 +264,6 @@ pub(crate) struct VaultView {
     dirty_before_job: bool,
 }
 
-/// Whether a failed import left nothing added: the vault was too big to save, or the
-/// batch had too many items.
 /// After a failed "delete the old copy" job: true when the copy was removed and only
 /// the save after it failed. The session then holds the note as done (no prompt) and is
 /// dirty. If the copy could not be removed, the prompt is still up.
@@ -162,6 +274,8 @@ fn delete_failure_was_the_save(
     prompt.is_none() && dirty
 }
 
+/// Whether a failed import left nothing added: the vault was too big to save, or the
+/// batch had too many items.
 fn import_rolled_back(e: &CoreError) -> bool {
     matches!(
         e,
@@ -193,6 +307,15 @@ impl VaultView {
             save_error: None,
             backup_error: None,
             lock_dialog: false,
+            leaving: None,
+            after_save: None,
+            lock_now: false,
+            clock: Duration::ZERO,
+            focus_search: false,
+            confirm: None,
+            undo: None,
+            section: Section::All,
+            searched_section: Section::All,
             search: LineBuf::new(),
             searched: Zeroizing::new(String::new()),
             chip: CategoryFilter::All,
@@ -280,23 +403,46 @@ impl VaultView {
         self.save_failed = true;
     }
 
-    /// Whether the form holds no characters. True when no form is open.
+    /// Whether the form holds typed changes that are not saved.
+    pub(crate) fn has_unsaved_form(&self) -> bool {
+        matches!(&self.mode, DetailMode::Edit(form) if form.has_unsaved())
+    }
+
+    /// Whether a save asked for by "Save and lock" is done, so the app locks now.
+    pub(crate) fn take_lock_now(&mut self) -> bool {
+        core::mem::take(&mut self.lock_now)
+    }
+
+    /// The lock dialog's "Save and lock" while the form holds typed changes: the job that
+    /// saves them, with the lock to follow. `None` when a field broke a rule; the form
+    /// then stays open and says which.
+    pub(crate) fn save_form_then_lock(&mut self) -> Option<Job> {
+        self.lock_dialog = false;
+        self.save_form(Some(Go::Lock))
+    }
+
+    /// Whether no buffer holds typed characters or a made password.
     pub(crate) fn buffers_empty(&self) -> bool {
-        let form = match &self.mode {
+        let page = match &self.mode {
             DetailMode::Edit(form) => form.buffers_empty(),
+            DetailMode::Generator(page) => page.buffers_empty(),
+            DetailMode::Settings(page) => page.buffers_empty(),
+            DetailMode::Password(page) => page.buffers_empty(),
             DetailMode::Empty | DetailMode::View => true,
         };
-        form && self.item.buffers_empty()
+        page && self.item.buffers_empty()
             && self.transfer.as_ref().is_none_or(Transfer::buffers_empty)
     }
 
-    /// Characters held by the form's secret buffer (0 when no form is open).
+    /// Characters typed into the open page's secret buffers.
     pub(crate) fn secret_char_count(&self) -> usize {
-        let form = match &self.mode {
+        let page = match &self.mode {
             DetailMode::Edit(form) => form.secret_char_count(),
-            DetailMode::Empty | DetailMode::View => 0,
+            DetailMode::Settings(page) => page.secret_char_count(),
+            DetailMode::Password(page) => page.secret_char_count(),
+            DetailMode::Empty | DetailMode::View | DetailMode::Generator(_) => 0,
         };
-        form + self.item.secret_char_count()
+        page + self.item.secret_char_count()
             + self
                 .transfer
                 .as_ref()
@@ -305,7 +451,11 @@ impl VaultView {
 
     /// Hides a revealed field when its time is up or the window lost focus.
     pub(crate) fn tick(&mut self, now: Duration, focused: bool) {
+        self.clock = now;
         self.item.tick(now, focused);
+        if let DetailMode::Generator(page) = &mut self.mode {
+            page.tick(now, focused);
+        }
     }
 
     /// Takes the worker's answer to a phrase check. The item view stays; `now` is the
@@ -349,8 +499,26 @@ impl VaultView {
         self.rows_stale = true;
         self.item = ItemView::new();
         self.status = None;
+        let next = self.after_save.take();
+        let undo = self.undo.take();
+        let settings = session.settings().ok();
+        if let Err(e) = result
+            && kind.is_small_change()
+            && change_waits_in_memory(e, session.is_dirty())
+        {
+            // As good as done, but only in memory: say so, with the retry button.
+            self.save_error = Some(match kind {
+                JobKind::ChangePassword => messages::change_password_error(e),
+                _ => messages::save_error(e),
+            });
+            self.save_failed = true;
+        }
+        let applied = match result {
+            Ok(()) => true,
+            Err(e) => change_waits_in_memory(e, session.is_dirty()),
+        };
         match (kind, result) {
-            (JobKind::Add, Ok(())) | (JobKind::Update, Ok(())) => {
+            (JobKind::Add | JobKind::Update, Ok(())) => {
                 self.save_failed = false;
                 self.save_error = None;
                 if let Some(id) = added.or(self.selected) {
@@ -359,42 +527,75 @@ impl VaultView {
                 } else {
                     self.mode = DetailMode::Empty;
                 }
+                if let Some(go) = next {
+                    self.perform(go, Some(session), self.clock);
+                }
+            }
+            (JobKind::Trash, _) if applied => {
+                self.undo = self.selected.take();
+                self.mode = DetailMode::Empty;
+                self.status = Some(messages::MOVED_TO_TRASH);
+            }
+            (JobKind::Restore, _) if applied => {
+                self.status = Some(messages::RESTORED);
+                if undo.is_some() {
+                    self.selected = undo;
+                }
+                if self.section == Section::Trash {
+                    self.selected = None;
+                }
+                self.mode = match self.selected {
+                    Some(_) => DetailMode::View,
+                    None => DetailMode::Empty,
+                };
+            }
+            (JobKind::Delete, _) if applied => {
+                self.selected = None;
+                self.mode = DetailMode::Empty;
+                self.status = Some(messages::DELETED_FOREVER);
+            }
+            (JobKind::Trash | JobKind::Restore | JobKind::Delete | JobKind::Favourite, Err(e))
+                if !applied =>
+            {
+                self.status = Some(match e {
+                    CoreError::Vault(VaultError::TooLargeToSave) => messages::TOO_LARGE_TO_SAVE,
+                    e => messages::item_error(e),
+                });
+            }
+            (JobKind::Trash | JobKind::Restore | JobKind::Delete | JobKind::Favourite, _) => {}
+            (JobKind::Settings | JobKind::Category, result) => {
+                if let DetailMode::Settings(page) = &mut self.mode {
+                    page.on_done(kind, result, applied, settings);
+                }
+            }
+            (JobKind::ChangePassword, result) => {
+                if let DetailMode::Password(page) = &mut self.mode {
+                    page.on_done(result);
+                }
             }
             (JobKind::Save, Ok(())) => {
                 self.save_failed = false;
                 self.save_error = None;
             }
-            (JobKind::Add, Err(CoreError::Vault(VaultError::TooLargeToSave))) => {
-                let form = match returned {
-                    Some(input) => LoginForm::from_input(None, input, messages::TOO_LARGE_TO_SAVE),
-                    None => {
-                        let mut form = LoginForm::new_blank();
-                        form.error = Some(messages::TOO_LARGE_TO_SAVE);
-                        form
-                    }
+            // Nothing was changed, so the typed values go back into the form.
+            (JobKind::Add | JobKind::Update, Err(CoreError::Vault(VaultError::TooLargeToSave))) => {
+                let id = match kind {
+                    JobKind::Update => self.selected,
+                    _ => None,
                 };
-                self.selected = None;
-                self.mode = DetailMode::Edit(Box::new(form));
-            }
-            (JobKind::Update, Err(CoreError::Vault(VaultError::TooLargeToSave))) => {
-                self.mode = match (returned, self.selected) {
-                    (Some(input), id @ Some(_)) => DetailMode::Edit(Box::new(
-                        LoginForm::from_input(id, input, messages::TOO_LARGE_TO_SAVE),
-                    )),
-                    (None, Some(id)) => match session.open_item(id) {
-                        Ok(item) => match LoginForm::from_item(&item) {
-                            Some(mut f) => {
-                                f.error = Some(messages::TOO_LARGE_TO_SAVE);
-                                DetailMode::Edit(Box::new(f))
-                            }
-                            None => DetailMode::View,
-                        },
-                        Err(e) => {
-                            self.status = Some(messages::item_error(&e));
-                            DetailMode::View
+                self.selected = id;
+                let form = returned.and_then(|input| {
+                    LoginForm::from_input(id, &input, settings, messages::TOO_LARGE_TO_SAVE)
+                });
+                self.mode = match (form, id) {
+                    (Some(form), _) => DetailMode::Edit(Box::new(form)),
+                    (None, id) => {
+                        self.status = Some(messages::TOO_LARGE_TO_SAVE);
+                        match id {
+                            Some(_) => DetailMode::View,
+                            None => DetailMode::Empty,
                         }
-                    },
-                    (_, None) => DetailMode::Empty,
+                    }
                 };
             }
             (JobKind::Add | JobKind::Update | JobKind::Save, Err(e)) => {
@@ -437,6 +638,7 @@ impl VaultView {
         if self.search.as_str() != self.searched.as_str()
             || self.chip != self.searched_chip
             || self.expiring != self.searched_expiring
+            || self.section != self.searched_section
             || today != self.built_day
         {
             self.rows_stale = true;
@@ -447,16 +649,33 @@ impl VaultView {
             self.searched = Zeroizing::new(self.search.as_str().to_owned());
             self.searched_chip = self.chip;
             self.searched_expiring = self.expiring;
+            self.searched_section = self.section;
             self.built_day = today;
             let categories = session.categories().unwrap_or_default();
             self.chips = categories
                 .iter()
                 .map(|c| (c.id(), Text::new(c.name().to_owned())))
                 .collect();
+            // A deleted category cannot stay picked: nothing would match it.
+            if let CategoryFilter::Only(id) = self.chip
+                && !self.chips.iter().any(|(known, _)| *known == id)
+            {
+                self.chip = CategoryFilter::All;
+                self.searched_chip = self.chip;
+            }
             let query = Query {
                 text: Zeroizing::new(self.searched.as_str().to_owned()),
                 category: self.chip,
                 expiring_only: self.expiring,
+                favourites_only: self.section == Section::Favourites,
+                item_type: match self.section {
+                    Section::Kind(kind) => Some(kind),
+                    _ => None,
+                },
+                view: match self.section {
+                    Section::Trash => View::Trash,
+                    _ => View::Active,
+                },
                 ..Query::default()
             };
             let mut totals = None;
@@ -466,6 +685,7 @@ impl VaultView {
                     if self.searched.is_empty()
                         && self.chip == CategoryFilter::All
                         && !self.expiring
+                        && self.section == Section::All
                     {
                         totals = Some(tally(&self.rows));
                     }
@@ -484,60 +704,13 @@ impl VaultView {
             }
             self.rows_stale = false;
         }
-        let mut action = None;
-        egui::Panel::top("vault-top").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button(LOCK_LABEL).clicked() {
-                    action = Some(VaultAction::Lock);
-                }
-                let idle = self.transfer.is_none();
-                if ui
-                    .add_enabled(idle, egui::Button::new(IMPORT_OPEN_LABEL))
-                    .clicked()
-                {
-                    // The detail pane goes away: hide what it showed.
-                    self.item = ItemView::new();
-                    self.transfer = Some(Transfer::import());
-                }
-                if ui
-                    .add_enabled(idle, egui::Button::new(EXPORT_OPEN_LABEL))
-                    .clicked()
-                {
-                    // The detail pane goes away: hide what it showed.
-                    self.item = ItemView::new();
-                    self.transfer = Some(Transfer::export());
-                }
-                if ui
-                    .add_enabled(idle, egui::Button::new(messages::BACKUP_BUTTON))
-                    .clicked()
-                {
-                    // The detail pane goes away: hide what it showed.
-                    self.item = ItemView::new();
-                    self.transfer = Some(Transfer::backup());
-                }
-                let menu = ui.menu_button(NEW_LABEL, |ui| {
-                    for (label, kind) in NEW_ENTRIES {
-                        if ui.button(label).clicked() {
-                            self.start_new(kind);
-                            ui.close();
-                        }
-                    }
-                });
-                // A small down triangle: the bundled font has no arrow glyph.
-                let rect = menu.response.rect;
-                let c = egui::pos2(rect.right() + 8.0, rect.center().y);
-                ui.painter().add(egui::Shape::convex_polygon(
-                    vec![
-                        egui::pos2(c.x - 3.0, c.y - 2.0),
-                        egui::pos2(c.x + 3.0, c.y - 2.0),
-                        egui::pos2(c.x, c.y + 2.0),
-                    ],
-                    ui.visuals().text_color(),
-                    egui::Stroke::NONE,
-                ));
-                ui.add_space(8.0);
-            });
-        });
+        let (mut go, saved) = self.shortcuts(ui.ctx());
+        let mut action = saved.map(VaultAction::Job);
+        egui::Panel::left("vault-menu")
+            .resizable(false)
+            .exact_size(MENU_WIDTH)
+            .frame(side_frame(ui))
+            .show(ui, |ui| go = self.show_menu(ui).or(go));
         let mut prompt_job = None;
         if let Some(prompt) = session.and_then(Session::backup_prompt) {
             egui::Panel::top("backup-prompt").show(ui, |ui| {
@@ -556,45 +729,85 @@ impl VaultView {
         if let Some(left) = idle_left {
             egui::Panel::bottom("vault-status").show(ui, |ui| {
                 let amber = ui.visuals().warn_fg_color;
-                ui.colored_label(amber, messages::idle_warning(left));
+                let line = if self.has_unsaved_form() {
+                    messages::idle_warning_unsaved(left)
+                } else {
+                    messages::idle_warning(left)
+                };
+                ui.colored_label(amber, line);
             });
         }
         let choosing = self.transfer.as_ref().is_some_and(Transfer::is_choosing);
         egui::Panel::left("vault-list")
             .resizable(false)
             .exact_size(260.0)
+            .frame(side_frame(ui))
             .show(ui, |ui| {
                 if choosing {
                     ui.label(CHOOSING_FILE);
                 } else {
-                    self.show_list(ui, io);
+                    go = self.show_list(ui, io).or(go);
                 }
             });
-        let job = egui::CentralPanel::default()
+        let (detail, detail_go) = egui::CentralPanel::default()
             .show(ui, |ui| {
                 // Solid bar like the list. Lock clears all scroll state, so the pane
                 // reopens at the top.
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                egui::ScrollArea::vertical()
+                let form_open = self.transfer.is_none();
+                let footer = match &self.mode {
+                    DetailMode::Edit(form) if form_open => form.footer_height(ui),
+                    _ => 0.0,
+                };
+                let (mut detail, mut go) = egui::ScrollArea::vertical()
                     .id_salt("detail-pane")
+                    .max_height((ui.available_height() - footer).max(0.0))
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
                         if choosing {
                             ui.label(CHOOSING_FILE);
-                            None
+                            (None, None)
                         } else if self.transfer.is_some() {
                             let retry = self.show_save_banner(ui, session);
-                            self.show_transfer(ui, throttle, io).or(retry)
+                            let job = self.show_transfer(ui, throttle, io).or(retry);
+                            (job.map(VaultAction::Job), None)
                         } else {
                             self.show_detail(ui, session, now, throttle, io)
                         }
                     })
-                    .inner
+                    .inner;
+                if let DetailMode::Edit(form) = &mut self.mode
+                    && form_open
+                {
+                    ui.separator();
+                    match form.show_footer(ui) {
+                        FormAction::None => {}
+                        FormAction::Cancel => go = Some(Go::Close),
+                        FormAction::Save => {
+                            detail = self.save_form(None).map(VaultAction::Job).or(detail);
+                        }
+                    }
+                }
+                (detail, go)
             })
             .inner;
+        // Clicks are taken before the dialogs, which only a later frame shows. The dialogs
+        // cover the panels, so a frame never has both.
+        if let Some(go) = detail_go.or(go) {
+            action = self.go(go, session, now);
+        }
         if self.lock_dialog {
             action = self.show_lock_dialog(ui.ctx()).or(action);
+        } else if let Some(go) = self.leaving {
+            action = self
+                .show_leave_dialog(ui.ctx(), go, session, now)
+                .or(action);
+        } else if let Some(confirm) = self.confirm {
+            action = self
+                .show_confirm_dialog(ui.ctx(), confirm)
+                .map(VaultAction::Job)
+                .or(action);
         }
         // The placeholder is on screen; a later frame opens the dialog.
         let dialog = self
@@ -602,10 +815,7 @@ impl VaultView {
             .as_ref()
             .and_then(|t| t.dialog_due(ui.ctx().cumulative_frame_nr()))
             .map(VaultAction::ChooseFile);
-        action
-            .or(prompt_job)
-            .or(dialog)
-            .or(job.map(VaultAction::Job))
+        action.or(prompt_job).or(dialog).or(detail)
     }
 
     /// Takes the file dialog's answer (`None` when cancelled).
@@ -659,17 +869,339 @@ impl VaultView {
         action
     }
 
-    /// Opens a blank form for `kind` in the detail pane, as the toolbar's "New" menu
-    /// asks. Nothing stays selected, and whatever the item view showed is dropped.
-    fn start_new(&mut self, kind: NewKind) {
-        self.selected = None;
-        self.item = ItemView::new();
-        self.status = None;
-        self.mode = DetailMode::Edit(Box::new(LoginForm::new_blank_kind(kind)));
+    /// The keyboard shortcuts of the open vault: Cmd (Ctrl) with F for the search box, N
+    /// for a new login, E to edit, S to save the form, G for the generator and the comma
+    /// for Settings. Nothing happens behind a dialog or a transfer screen.
+    fn shortcuts(&mut self, ctx: &egui::Context) -> (Option<Go>, Option<Job>) {
+        let busy = self.lock_dialog
+            || self.leaving.is_some()
+            || self.confirm.is_some()
+            || self.transfer.is_some();
+        if busy {
+            return (None, None);
+        }
+        let hit = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+        if hit(egui::Key::F) {
+            self.focus_search = true;
+        }
+        let editing = matches!(self.mode, DetailMode::Edit(_));
+        let mut go = None;
+        if hit(egui::Key::N) {
+            go = Some(Go::New(NewKind::Login));
+        } else if hit(egui::Key::E)
+            && matches!(self.mode, DetailMode::View)
+            && self.selected.is_some()
+            && self.section != Section::Trash
+        {
+            go = Some(Go::Edit);
+        } else if hit(egui::Key::G) {
+            go = Some(Go::Generator);
+        } else if hit(egui::Key::Comma) {
+            go = Some(Go::Settings);
+        }
+        let save = hit(egui::Key::S) && editing;
+        (go, if save { self.save_form(None) } else { None })
     }
 
-    fn show_list(&mut self, ui: &mut egui::Ui, io: &mut FieldIo<'_>) {
-        if line_field(ui, io, SEARCH_LABEL, &mut self.search) {
+    /// Leaves the detail pane for `go`, unless the form holds typed changes: then the
+    /// dialog that asks about them opens instead, and nothing is lost.
+    fn go(
+        &mut self,
+        go: Go,
+        session: Option<&Session<FsStore>>,
+        now: Duration,
+    ) -> Option<VaultAction> {
+        if go == Go::Lock {
+            // The app asks about unsaved changes before it locks.
+            return Some(VaultAction::Lock);
+        }
+        // Only the list changes; the form stays.
+        let keeps_form = matches!(go, Go::Section(_));
+        if self.has_unsaved_form() && !keeps_form {
+            self.leaving = Some(go);
+        } else {
+            self.perform(go, session, now);
+        }
+        None
+    }
+
+    /// Goes to `go` now. Whatever the detail pane held is dropped, and so wiped.
+    fn perform(&mut self, go: Go, session: Option<&Session<FsStore>>, now: Duration) {
+        let settings = session.and_then(|s| s.settings().ok());
+        if let Go::Section(section) = go {
+            self.show_section(section);
+            return;
+        }
+        self.item = ItemView::new();
+        self.status = None;
+        self.undo = None;
+        self.transfer = None;
+        match go {
+            Go::Section(_) => {}
+            Go::Item(id) => {
+                self.selected = Some(id);
+                self.mode = DetailMode::View;
+            }
+            Go::Edit => self.open_form(session, settings),
+            Go::New(kind) => {
+                self.selected = None;
+                if self.section != Section::All && self.section != Section::Kind(kind.item_type()) {
+                    // The new item would not show in this part of the list.
+                    self.section = Section::All;
+                }
+                let category = match self.chip {
+                    CategoryFilter::Only(id) => Some(id),
+                    _ => None,
+                };
+                self.mode =
+                    DetailMode::Edit(Box::new(LoginForm::new_blank(kind, category, settings)));
+            }
+            Go::Close => {
+                self.mode = match self.selected {
+                    Some(_) => DetailMode::View,
+                    None => DetailMode::Empty,
+                };
+            }
+            Go::Generator => {
+                self.selected = None;
+                self.mode = DetailMode::Generator(Box::new(GeneratorPage::new(settings, now)));
+            }
+            Go::Settings => {
+                self.selected = None;
+                self.mode = match settings {
+                    Some(saved) => DetailMode::Settings(Box::new(SettingsPage::new(saved.clone()))),
+                    None => DetailMode::Empty,
+                };
+            }
+            Go::ChangePassword => {
+                self.selected = None;
+                self.mode = DetailMode::Password(Box::new(PasswordPage::new()));
+            }
+            Go::Import => self.transfer = Some(Transfer::import()),
+            Go::Export => self.transfer = Some(Transfer::export()),
+            Go::Backup => self.transfer = Some(Transfer::backup()),
+            Go::Lock => self.lock_now = true,
+        }
+    }
+
+    /// Shows another part of the vault in the list. An item that is not part of it closes,
+    /// so the pane never offers Trash buttons next to the live list or the other way
+    /// round. An open form stays.
+    fn show_section(&mut self, section: Section) {
+        self.section = section;
+        self.rows_stale = true;
+        self.transfer = None;
+        if !matches!(self.mode, DetailMode::Edit(_)) {
+            self.selected = None;
+            self.item = ItemView::new();
+            self.status = None;
+            self.undo = None;
+            self.mode = DetailMode::Empty;
+        }
+    }
+
+    /// Opens the form for the selected item. The item opens once, for the form, and drops
+    /// at the end of this call.
+    fn open_form(&mut self, session: Option<&Session<FsStore>>, settings: Option<&Settings>) {
+        let (Some(id), Some(session)) = (self.selected, session) else {
+            return;
+        };
+        match session.open_item(id) {
+            Ok(item) => match LoginForm::from_item(&item, settings) {
+                Some(form) => self.mode = DetailMode::Edit(Box::new(form)),
+                None => self.status = Some(messages::SECRET_TOO_LONG),
+            },
+            Err(e) => self.status = Some(messages::item_error(&e)),
+        }
+    }
+
+    /// The dialog that asks about typed changes before they would be lost. Nothing is
+    /// lost without a choice: save, discard, or stay in the form.
+    fn show_leave_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        go: Go,
+        session: Option<&Session<FsStore>>,
+        now: Duration,
+    ) -> Option<VaultAction> {
+        let mut action = None;
+        let modal = egui::Modal::new(egui::Id::unique("vault-leave-dialog")).show(ctx, |ui| {
+            ui.label(messages::UNSAVED_ON_LEAVE);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(crate::theme::primary(ui, SAVE_CHANGES_LABEL))
+                    .clicked()
+                {
+                    self.leaving = None;
+                    action = self.save_form(Some(go)).map(VaultAction::Job);
+                }
+                if ui.button(DISCARD_CHANGES_LABEL).clicked() {
+                    self.leaving = None;
+                    self.perform(go, session, now);
+                }
+                if ui.button(KEEP_EDITING_LABEL).clicked() {
+                    self.leaving = None;
+                }
+            });
+        });
+        // Escape and a click on the backdrop count as "Keep editing".
+        if modal.should_close() {
+            self.leaving = None;
+        }
+        action
+    }
+
+    /// The dialog in front of a step that cannot be undone. Cancel has the focus, and
+    /// Enter never confirms, not even with the other button focused.
+    fn show_confirm_dialog(&mut self, ctx: &egui::Context, confirm: Confirm) -> Option<Job> {
+        let (question, limit, label) = match confirm {
+            Confirm::DeleteForever(_) => (
+                messages::DELETE_ONE_QUESTION,
+                Some(messages::DELETE_LIMIT),
+                DELETE_FOREVER_LABEL,
+            ),
+            Confirm::EmptyTrash => (
+                messages::DELETE_ALL_QUESTION,
+                Some(messages::DELETE_LIMIT),
+                DELETE_ALL_LABEL,
+            ),
+            Confirm::DeleteCategory(_) => (
+                messages::DELETE_CATEGORY_QUESTION,
+                None,
+                DELETE_CATEGORY_LABEL,
+            ),
+        };
+        let mut job = None;
+        let modal = egui::Modal::new(egui::Id::unique("vault-confirm-dialog")).show(ctx, |ui| {
+            ui.label(question);
+            if let Some(limit) = limit {
+                ui.label(limit);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let cancel = ui.button(LOCK_CANCEL_LABEL);
+                let delete = ui.add(crate::theme::danger(ui, label));
+                if !cancel.has_focus() && !delete.has_focus() {
+                    cancel.request_focus();
+                }
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if delete.clicked() && !enter {
+                    self.confirm = None;
+                    job = Some(match confirm {
+                        Confirm::DeleteForever(id) => Job::DeleteForever(id),
+                        Confirm::EmptyTrash => Job::EmptyTrash,
+                        Confirm::DeleteCategory(id) => Job::DeleteCategory(id),
+                    });
+                }
+                if cancel.clicked() {
+                    self.confirm = None;
+                }
+            });
+        });
+        // Escape and a click on the backdrop count as Cancel.
+        if modal.should_close() {
+            self.confirm = None;
+        }
+        job
+    }
+
+    /// The menu on the left: what the list shows, the two pages, and Lock at the bottom.
+    fn show_menu(&mut self, ui: &mut egui::Ui) -> Option<Go> {
+        let mut go = None;
+        egui::Panel::bottom("vault-menu-lock")
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                if ui.button(LOCK_LABEL).clicked() {
+                    go = Some(Go::Lock);
+                }
+            });
+        // Nothing here leaves the file dialog half open.
+        ui.add_enabled_ui(
+            !self.transfer.as_ref().is_some_and(Transfer::is_choosing),
+            |ui| {
+                // Every entry is as wide as the menu, so it is easy to hit.
+                ui.set_min_width(ui.available_width());
+                let entry = |ui: &mut egui::Ui, on: bool, label: &'static str| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                        ui.selectable_label(on, label).clicked()
+                    })
+                    .inner
+                };
+                let page = matches!(
+                    self.mode,
+                    DetailMode::Generator(_) | DetailMode::Settings(_) | DetailMode::Password(_)
+                );
+                for (label, section) in SECTIONS {
+                    if section == Section::Trash {
+                        ui.separator();
+                    }
+                    let on = self.section == section && !page;
+                    if entry(ui, on, label) {
+                        go = Some(Go::Section(section));
+                    }
+                }
+                ui.separator();
+                let on = matches!(self.mode, DetailMode::Generator(_));
+                if entry(ui, on, messages::GENERATOR_LABEL) {
+                    go = Some(Go::Generator);
+                }
+                let on = matches!(self.mode, DetailMode::Settings(_) | DetailMode::Password(_));
+                if entry(ui, on, messages::SETTINGS_LABEL) {
+                    go = Some(Go::Settings);
+                }
+            },
+        );
+        go
+    }
+
+    /// The "New" menu, which opens a blank form.
+    fn show_new_menu(ui: &mut egui::Ui) -> Option<Go> {
+        let mut go = None;
+        let menu = ui.menu_button(NEW_LABEL, |ui| {
+            for (label, kind) in NEW_ENTRIES {
+                if ui.button(label).clicked() {
+                    go = Some(Go::New(kind));
+                    ui.close();
+                }
+            }
+        });
+        // A small down triangle: the bundled font has no arrow glyph.
+        let rect = menu.response.rect;
+        let c = egui::pos2(rect.right() + 8.0, rect.center().y);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(c.x - 3.0, c.y - 2.0),
+                egui::pos2(c.x + 3.0, c.y - 2.0),
+                egui::pos2(c.x, c.y + 2.0),
+            ],
+            ui.visuals().text_color(),
+            egui::Stroke::NONE,
+        ));
+        go
+    }
+
+    /// The list column: New (or Empty Trash), the search box, the chips and the rows.
+    fn show_list(&mut self, ui: &mut egui::Ui, io: &mut FieldIo<'_>) -> Option<Go> {
+        let mut go = None;
+        ui.add_space(2.0);
+        if self.section == Section::Trash {
+            let any = !self.rows.is_empty();
+            if ui
+                .add_enabled(any, egui::Button::new(EMPTY_TRASH_LABEL))
+                .clicked()
+            {
+                self.confirm = Some(Confirm::EmptyTrash);
+            }
+        } else {
+            go = Self::show_new_menu(ui);
+        }
+        let search = line_field_inner(ui, io, SEARCH_LABEL, None, &mut self.search);
+        if core::mem::take(&mut self.focus_search) {
+            search.request_focus();
+        }
+        if search.changed() {
             self.rows_stale = true;
         }
         let current = self.chip;
@@ -735,10 +1267,13 @@ impl VaultView {
         ui.separator();
         // The footer sits below the list, outside the scroll area, so the area is
         // bounded by the panel and scrolls instead of growing with its rows.
-        let filtering =
-            !self.searched.is_empty() || self.chip != CategoryFilter::All || self.expiring;
+        let filtering = !self.searched.is_empty()
+            || self.chip != CategoryFilter::All
+            || self.expiring
+            || self.section != Section::All;
         let shown = filtering.then_some(self.rows.len());
         egui::Panel::bottom("vault-list-footer")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)))
             .show_separator_line(true)
             .show(ui, |ui| {
                 ui.label(count_line(self.totals.0, self.totals.1, shown));
@@ -752,6 +1287,13 @@ impl VaultView {
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
+                if self.rows.is_empty() && filtering {
+                    ui.label(if self.section == Section::Trash {
+                        messages::TRASH_EMPTY
+                    } else {
+                        messages::NO_MATCH
+                    });
+                }
                 for row in &self.rows {
                     let on = self.selected == Some(row.id);
                     let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -762,17 +1304,18 @@ impl VaultView {
                     if on {
                         card = card.fill(ui.visuals().selection.bg_fill);
                     }
-                    card.show(ui, |ui| {
+                    let card = card.show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
+                        // The text is part of the card: a click on it picks the item.
+                        ui.style_mut().interaction.selectable_labels = false;
                         ui.horizontal(|ui| {
                             let colour = avatar_colour(row.category_slot, ui.visuals().dark_mode);
                             avatar(ui, avatar_letter(row.title.as_str()), colour);
                             // Title, subtitle and badge share one column beside the avatar.
                             ui.vertical(|ui| {
-                                if ui
-                                    .selectable_label(on, &*display(row.title.as_str()))
-                                    .clicked()
-                                {
+                                let title = egui::RichText::new(&*display(row.title.as_str()));
+                                let title = egui::Button::selectable(on, title).frame(false);
+                                if ui.add(title).clicked() {
                                     clicked = Some(row.id);
                                 }
                                 if !row.subtitle.as_str().is_empty() {
@@ -804,21 +1347,22 @@ impl VaultView {
                             );
                         });
                     });
+                    if card.response.interact(egui::Sense::click()).clicked() {
+                        clicked = Some(row.id);
+                    }
                     ui.add_space(5.0);
                 }
             });
+        // A click on the open item changes nothing; a click on it from a page or a transfer
+        // screen brings it back.
         if let Some(id) = clicked
-            && self.selected != Some(id)
+            && (self.selected != Some(id) || self.transfer.is_some())
         {
-            self.selected = Some(id);
-            self.mode = DetailMode::View;
-            // Leaving an item hides and wipes whatever it showed, and closes its gate.
-            self.item = ItemView::new();
-            self.status = None;
+            go = Some(Go::Item(id));
         }
+        go
     }
 
-    /// The central panel.
     /// The failed-save banner with its retry button, above whatever the central panel
     /// shows. Visible while the session is dirty, so no pane hides unsaved changes. Clears
     /// itself once the session is clean. While a job holds the session it stays as it is.
@@ -844,6 +1388,7 @@ impl VaultView {
         job
     }
 
+    /// The detail pane: the banner and status lines, then the item, the form or a page.
     fn show_detail(
         &mut self,
         ui: &mut egui::Ui,
@@ -851,103 +1396,96 @@ impl VaultView {
         now: Duration,
         throttle: &ThrottleStatus,
         io: &mut FieldIo<'_>,
-    ) -> Option<Job> {
-        let mut job = None;
-        if let Some(save) = self.show_save_banner(ui, session) {
-            job = Some(save);
-        }
+    ) -> (Option<VaultAction>, Option<Go>) {
+        let mut job = self.show_save_banner(ui, session);
+        let mut change = None;
+        let mut go = None;
         if let Some(status) = self.status {
-            ui.label(status);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(status);
+                if let Some(id) = self.undo
+                    && ui.button(UNDO_LABEL).clicked()
+                {
+                    job = Some(Job::Restore(id));
+                }
+            });
             ui.separator();
         }
         match &mut self.mode {
             DetailMode::Empty => {
-                ui.label(messages::SELECT_OR_ADD);
-            }
-            DetailMode::Edit(form) => match form.show(ui, io) {
-                FormAction::None => {}
-                FormAction::Cancel => {
-                    self.mode = match self.selected {
-                        Some(_) => DetailMode::View,
-                        None => DetailMode::Empty,
-                    };
+                if self.totals == (0, 0) && self.section == Section::All {
+                    ui.label(messages::VAULT_IS_EMPTY);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(crate::theme::primary(ui, ADD_FIRST_LABEL)).clicked() {
+                            go = Some(Go::New(NewKind::Login));
+                        }
+                        if ui.button(IMPORT_FIRST_LABEL).clicked() {
+                            go = Some(Go::Import);
+                        }
+                    });
+                } else {
+                    ui.label(messages::SELECT_OR_ADD);
                 }
-                FormAction::Save => job = self.save_form(session),
+            }
+            DetailMode::Edit(form) => form.show(ui, &self.chips, io),
+            DetailMode::View => {
+                let (item_job, item_go) = self.show_item(ui, session, now, throttle, io);
+                job = job.or(item_job);
+                go = item_go;
+            }
+            DetailMode::Generator(page) => page.show(ui, now, io),
+            DetailMode::Settings(page) => match page.show(ui, &self.chips, throttle, io) {
+                None => {}
+                Some(SettingsAction::Job(settings_job)) => job = Some(settings_job),
+                Some(SettingsAction::Backup) => go = Some(Go::Backup),
+                Some(SettingsAction::Import) => go = Some(Go::Import),
+                Some(SettingsAction::Export) => go = Some(Go::Export),
+                Some(SettingsAction::ChangePassword) => go = Some(Go::ChangePassword),
+                Some(SettingsAction::DeleteCategory(id)) => {
+                    self.confirm = Some(Confirm::DeleteCategory(id));
+                }
             },
-            DetailMode::View => job = job.or(self.show_item(ui, session, now, throttle, io)),
+            DetailMode::Password(page) => match page.show(ui, throttle, io) {
+                None => {}
+                Some(PasswordAction::Change(current, new)) => {
+                    change = Some(VaultAction::ChangePassword(current, new));
+                }
+                Some(PasswordAction::Backup) => go = Some(Go::Backup),
+                Some(PasswordAction::Back) => go = Some(Go::Settings),
+            },
         }
-        job
+        (change.or(job.map(VaultAction::Job)), go)
     }
 
-    /// Checks the form and turns it into an add or update job. A failed check puts the
-    /// values back in the form with its message.
-    fn save_form(&mut self, session: Option<&Session<FsStore>>) -> Option<Job> {
-        let DetailMode::Edit(mut form) = core::mem::replace(&mut self.mode, DetailMode::Empty)
-        else {
+    /// Checks the form and turns it into an add or update job, with `then` to follow once
+    /// it is saved. A failed check keeps the form as it is, with its message.
+    fn save_form(&mut self, then: Option<Go>) -> Option<Job> {
+        let DetailMode::Edit(form) = &mut self.mode else {
             return None;
         };
+        let input = form.build()?;
         let id = form.id;
-        let (notes, urls) = match id {
-            None => (SecretText::new(String::new()), Vec::new()),
-            Some(id) => match session.map(|s| s.open_item(id)) {
-                Some(Ok(item)) => match item.data() {
-                    ItemData::Login { urls, notes, .. } => (
-                        SecretText::new(notes.expose().to_owned()),
-                        urls.iter()
-                            .skip(1)
-                            .map(|u| Text::new(u.as_str().to_owned()))
-                            .collect::<Vec<_>>(),
-                    ),
-                    _ => (SecretText::new(String::new()), Vec::new()),
-                },
-                // The notes and extra addresses cannot be read, so saving would
-                // silently drop them. Keep the form and say why.
-                Some(Err(e)) => {
-                    form.error = Some(messages::item_error(&e));
-                    self.mode = DetailMode::Edit(form);
-                    return None;
-                }
-                None => {
-                    form.error = Some(messages::ITEM_OPEN_FAILED);
-                    self.mode = DetailMode::Edit(form);
-                    return None;
-                }
-            },
-        };
-        let input = match form.take_input(notes, urls) {
-            Ok(input) => input,
-            Err(_) => {
-                // A custom field broke a rule: the form keeps its draft and the field
-                // editor shows the rule's line. `notes` and `urls` dropped (wiped).
-                self.mode = DetailMode::Edit(form);
-                return None;
-            }
-        };
-        drop(form);
-        match input.validate() {
-            Ok(()) => Some(match id {
-                Some(id) => Job::Update(id, input),
-                None => Job::Add(input),
-            }),
-            Err(e) => {
-                self.mode = DetailMode::Edit(Box::new(LoginForm::from_input(
-                    id,
-                    input,
-                    messages::field_error(&e),
-                )));
-                None
-            }
-        }
+        self.after_save = then;
+        // The values left in the job's own copy; the form wipes as it drops here.
+        self.mode = DetailMode::Empty;
+        Some(match id {
+            Some(id) => Job::Update(id, input),
+            None => Job::Add(input),
+        })
     }
 
     /// Sets or clears the line under the Copy buttons (the app's clipboard clear
     /// reports through it).
     pub(crate) fn set_copy_note(&mut self, note: Option<String>) {
-        self.item.set_copy_note(note);
+        if let DetailMode::Generator(page) = &mut self.mode {
+            page.set_copy_note(note);
+        } else {
+            self.item.set_copy_note(note);
+        }
     }
 
-    /// The selected item, read-only (see [`show_item`]). Edit opens the login form and
-    /// drops the item view, so whatever showed hides and wipes.
+    /// The selected item, read-only (see [`show_item`]).
     fn show_item(
         &mut self,
         ui: &mut egui::Ui,
@@ -955,35 +1493,47 @@ impl VaultView {
         now: Duration,
         throttle: &ThrottleStatus,
         io: &mut FieldIo<'_>,
-    ) -> Option<Job> {
-        let (Some(id), Some(session)) = (self.selected, session) else {
-            ui.label(messages::SELECT_OR_ADD);
-            return None;
+    ) -> (Option<Job>, Option<Go>) {
+        let entry = match (self.selected, session) {
+            (Some(id), Some(session)) => session.entry(id).ok().map(|entry| (entry, session)),
+            _ => None,
         };
-        let Ok(entry) = session.entry(id) else {
+        let Some((entry, session)) = entry else {
             ui.label(messages::SELECT_OR_ADD);
-            return None;
+            return (None, None);
         };
+        let id = entry.id();
         match show_item(ui, entry, session, &mut self.item, now, throttle, io) {
-            ItemAction::None => None,
-            ItemAction::Job(job) => Some(job),
-            ItemAction::Edit => {
-                self.item = ItemView::new();
-                // The item opens once, for the form, and drops at the end of this arm.
-                match session.open_item(id) {
-                    Ok(item) => match LoginForm::from_item(&item) {
-                        Some(form) => {
-                            self.status = None;
-                            self.mode = DetailMode::Edit(Box::new(form));
-                        }
-                        None => self.status = Some(messages::SECRET_TOO_LONG),
-                    },
-                    Err(e) => self.status = Some(messages::item_error(&e)),
-                }
-                None
+            ItemAction::None => (None, None),
+            ItemAction::Job(job) => (Some(job), None),
+            ItemAction::Edit => (None, Some(Go::Edit)),
+            ItemAction::DeleteForever => {
+                self.confirm = Some(Confirm::DeleteForever(id));
+                (None, None)
             }
         }
     }
+}
+
+/// The frame of the menu and the list, a shade apart from the detail pane.
+fn side_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::side_top_panel(ui.style()).fill(crate::theme::side_fill(ui))
+}
+
+/// Whether a change that failed to save is still in the open vault, waiting for a retry.
+/// The core takes a change back only when the vault has no room for it, and refuses a
+/// wrong one before it changes anything.
+fn change_waits_in_memory(e: &CoreError, dirty: bool) -> bool {
+    dirty
+        && match e {
+            CoreError::PasswordChangeUncertain(_) => true,
+            CoreError::Vault(VaultError::TooLargeToSave) => false,
+            CoreError::Store(_)
+            | CoreError::Vault(_)
+            | CoreError::Body(_)
+            | CoreError::MigrationFailed => true,
+            _ => false,
+        }
 }
 
 /// The rows for `found`, with badges counted from `today`. Without a UTC day the rows
@@ -1088,7 +1638,7 @@ mod tests {
             title: Text::new("Example Mail".to_owned()),
             category: None,
             favourite: false,
-            data: ItemData::Login {
+            data: holm_core::item::ItemData::Login {
                 username: Text::new("ada@example.com".to_owned()),
                 password: SecretText::new("EXAMPLE-new-pass".to_owned()),
                 urls: Vec::new(),

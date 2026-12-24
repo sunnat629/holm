@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use holm_core::category::CategoryId;
 use holm_core::envelope::VaultError;
 use holm_core::error::CoreError;
 use holm_core::fields::{CustomField, FieldValue, RecoveryCode, try_field};
@@ -18,7 +19,8 @@ use holm_core::import::{ImportBatch, ImportPreview, ImportReport};
 use holm_core::item::{ItemData, ItemId, ItemInput};
 use holm_core::rules::FieldError;
 use holm_core::session::Session;
-use holm_core::text::{SecretText, Text};
+use holm_core::settings::Settings;
+use holm_core::text::{GatedSecret, SecretText, Text};
 use holm_crypto::MasterPassword;
 use holm_crypto::kdf::KdfParams;
 use holm_platform::fs_store::FsStore;
@@ -34,9 +36,44 @@ pub enum Job {
     Add(ItemInput),
     /// Replace this item's fields, custom fields included, and save.
     Update(ItemId, ItemInput),
-    /// Replace only this item's custom fields, and save. The fields move in and are
-    /// wiped on the worker.
-    SetFields(ItemId, Vec<CustomField>),
+    /// Add the item to the favorites or take it out, and save.
+    SetFavourite {
+        /// The item.
+        id: ItemId,
+        /// The new flag.
+        on: bool,
+    },
+    /// Move this item to Trash, and save.
+    Trash(ItemId),
+    /// Take this item out of Trash, and save.
+    Restore(ItemId),
+    /// Delete this trashed item for good, and save.
+    DeleteForever(ItemId),
+    /// Delete every trashed item for good, and save.
+    EmptyTrash,
+    /// Replace the security settings, and save. A weaker setting needs the password,
+    /// which is checked on the worker and wiped there.
+    UpdateSettings {
+        /// The new settings.
+        settings: Settings,
+        /// The master password, when a setting gets weaker.
+        password: Option<MasterPassword>,
+    },
+    /// Change the master password. Both passwords are wiped on the worker.
+    ChangePassword {
+        /// The password that opens the vault now.
+        current: MasterPassword,
+        /// The new password.
+        new: MasterPassword,
+        /// Argon2 costs for the new keys.
+        params: KdfParams,
+    },
+    /// Add a category with this name, and save.
+    AddCategory(Text),
+    /// Give a category a new name, and save.
+    RenameCategory(CategoryId, Text),
+    /// Delete a category, and save. Its items stay, with no category.
+    DeleteCategory(CategoryId),
     /// Mark one recovery code used or unused, and save. Only the index changes; no
     /// secret is decrypted or copied.
     SetCodeUsed {
@@ -86,7 +123,7 @@ impl Job {
             Job::Create(..) => JobKind::Create,
             Job::Unlock(_) => JobKind::Unlock,
             Job::Add(_) => JobKind::Add,
-            Job::Update(..) | Job::SetFields(..) | Job::SetCodeUsed { .. } => JobKind::Update,
+            Job::Update(..) | Job::SetCodeUsed { .. } => JobKind::Update,
             Job::Save => JobKind::Save,
             Job::DeleteMigrationBackup => JobKind::DeleteBackup,
             Job::PreviewImport(_) => JobKind::PreviewImport,
@@ -94,6 +131,15 @@ impl Job {
             Job::Export { .. } => JobKind::Export,
             Job::Backup { .. } => JobKind::Backup,
             Job::RevealPhrase { .. } => JobKind::RevealPhrase,
+            Job::SetFavourite { .. } => JobKind::Favourite,
+            Job::Trash(_) => JobKind::Trash,
+            Job::Restore(_) => JobKind::Restore,
+            Job::DeleteForever(_) | Job::EmptyTrash => JobKind::Delete,
+            Job::UpdateSettings { .. } => JobKind::Settings,
+            Job::ChangePassword { .. } => JobKind::ChangePassword,
+            Job::AddCategory(_) | Job::RenameCategory(..) | Job::DeleteCategory(_) => {
+                JobKind::Category
+            }
         }
     }
 }
@@ -105,7 +151,6 @@ impl fmt::Debug for Job {
                 write!(f, "Job::{:?}(<password hidden>)", self.kind())
             }
             Job::Add(_) | Job::Update(..) => write!(f, "Job::{:?}(<item hidden>)", self.kind()),
-            Job::SetFields(..) => write!(f, "Job::SetFields(<item hidden>)"),
             Job::SetCodeUsed { .. } => write!(f, "Job::SetCodeUsed(<item hidden>)"),
             Job::Save => write!(f, "Job::Save"),
             Job::DeleteMigrationBackup => write!(f, "Job::DeleteMigrationBackup"),
@@ -115,6 +160,17 @@ impl fmt::Debug for Job {
             Job::Export { .. } => write!(f, "Job::Export(<path and password hidden>)"),
             Job::Backup { .. } => write!(f, "Job::Backup(<path hidden>)"),
             Job::RevealPhrase { .. } => write!(f, "Job::RevealPhrase(<password hidden>)"),
+            Job::UpdateSettings { .. } | Job::ChangePassword { .. } => {
+                write!(f, "Job::{:?}(<password hidden>)", self.kind())
+            }
+            Job::SetFavourite { .. }
+            | Job::Trash(_)
+            | Job::Restore(_)
+            | Job::DeleteForever(_)
+            | Job::EmptyTrash => write!(f, "Job::{:?}(<item hidden>)", self.kind()),
+            Job::AddCategory(_) | Job::RenameCategory(..) | Job::DeleteCategory(_) => {
+                write!(f, "Job::Category(<name hidden>)")
+            }
         }
     }
 }
@@ -144,9 +200,39 @@ pub enum JobKind {
     Backup,
     /// Checking the password to show a recovery phrase.
     RevealPhrase,
+    /// Adding an item to the favorites, or taking it out.
+    Favourite,
+    /// Moving an item to Trash.
+    Trash,
+    /// Taking an item out of Trash.
+    Restore,
+    /// Deleting trashed items for good.
+    Delete,
+    /// Changing the security settings.
+    Settings,
+    /// Changing the master password.
+    ChangePassword,
+    /// Adding, renaming or deleting a category.
+    Category,
 }
 
 impl JobKind {
+    /// True for the jobs that change one thing in the open vault besides an item's own
+    /// values. A failure there never closes the vault screen.
+    #[must_use]
+    pub fn is_small_change(self) -> bool {
+        matches!(
+            self,
+            JobKind::Favourite
+                | JobKind::Trash
+                | JobKind::Restore
+                | JobKind::Delete
+                | JobKind::Settings
+                | JobKind::ChangePassword
+                | JobKind::Category
+        )
+    }
+
     /// True for the import and export jobs. A failure there is shown on the screen and
     /// never locks the vault.
     #[must_use]
@@ -255,14 +341,14 @@ pub fn spawn(
                     result
                 }
                 Job::Add(input) => {
-                    let backup = backup_login(&input);
+                    let backup = backup_input(&input);
                     let result = session.add_item(input).map(|id| added = Some(id));
                     keep_on_too_large(&result, backup, &mut returned);
                     result
                 }
                 Job::Update(id, mut input) => {
                     // The backup is taken first, so it holds the custom fields too.
-                    let backup = backup_login(&input);
+                    let backup = backup_input(&input);
                     // `update_item` ignores `input.fields`: they are set afterwards.
                     let fields = core::mem::take(&mut input.fields);
                     let result = session.update_item(id, input).and_then(|()| {
@@ -276,15 +362,29 @@ pub fn spawn(
                     keep_on_too_large(&result, backup, &mut returned);
                     result
                 }
-                Job::SetFields(id, fields) => {
-                    session.set_custom_fields(id, fields).and_then(|()| {
-                        if session.is_dirty() {
-                            session.save()
-                        } else {
-                            Ok(())
-                        }
-                    })
+                Job::SetFavourite { id, on } => session.set_favourite(id, on),
+                Job::Trash(id) => session.trash(id),
+                Job::Restore(id) => session.restore(id),
+                Job::DeleteForever(id) => session.delete_forever(id),
+                Job::EmptyTrash => session.empty_trash().map(|_| ()),
+                Job::UpdateSettings { settings, password } => {
+                    let result = session.update_settings(settings, password.as_ref());
+                    drop(password);
+                    result
                 }
+                Job::ChangePassword {
+                    current,
+                    new,
+                    params,
+                } => {
+                    let result = session.change_password(&current, &new, &params);
+                    drop(current);
+                    drop(new);
+                    result
+                }
+                Job::AddCategory(name) => session.add_category(name.as_str()).map(|_| ()),
+                Job::RenameCategory(id, name) => session.rename_category(id, name.as_str()),
+                Job::DeleteCategory(id) => session.delete_category(id).map(|_| ()),
                 Job::SetCodeUsed {
                     id,
                     position,
@@ -359,19 +459,41 @@ fn preview_file(session: &Session<FsStore>, path: &std::path::Path) -> TransferR
     }
 }
 
-/// A zeroizing copy of a login input, custom fields included, so it survives core
-/// consuming the original. `None` for other item kinds (the GUI only builds logins), and
-/// when a custom field breaks a field rule (core then refuses the input before any
-/// `TooLargeToSave`, so the backup would never be handed back).
-fn backup_login(input: &ItemInput) -> Option<ItemInput> {
-    let ItemData::Login {
-        username,
-        password,
-        urls,
-        notes,
-    } = &input.data
-    else {
-        return None;
+/// A zeroizing copy of an input, custom fields included, so it survives core consuming
+/// the original. A recovery phrase comes back without its words, because core never hands
+/// them out without the password; the rest of the form is kept. `None` when a custom
+/// field breaks a field rule (core then refuses the input before any `TooLargeToSave`, so
+/// the backup would never be handed back).
+fn backup_input(input: &ItemInput) -> Option<ItemInput> {
+    let copy = |secret: &SecretText| SecretText::new(secret.expose().to_owned());
+    let data = match &input.data {
+        ItemData::Login {
+            username,
+            password,
+            urls,
+            notes,
+        } => ItemData::Login {
+            username: username.clone(),
+            password: copy(password),
+            urls: urls.clone(),
+            notes: copy(notes),
+        },
+        ItemData::CryptoAddress {
+            chain,
+            address,
+            memo,
+            notes,
+        } => ItemData::CryptoAddress {
+            chain: chain.clone(),
+            address: copy(address),
+            memo: copy(memo),
+            notes: copy(notes),
+        },
+        ItemData::SecureNote { body } => ItemData::SecureNote { body: copy(body) },
+        ItemData::RecoveryPhrase { notes, .. } => ItemData::RecoveryPhrase {
+            phrase: GatedSecret::new(SecretText::new(String::new())),
+            notes: copy(notes),
+        },
     };
     let fields = input
         .fields
@@ -384,27 +506,13 @@ fn backup_login(input: &ItemInput) -> Option<ItemInput> {
         title: input.title.clone(),
         category: input.category,
         favourite: input.favourite,
-        data: ItemData::Login {
-            username: username.clone(),
-            password: SecretText::new(password.expose().to_owned()),
-            urls: urls.clone(),
-            notes: SecretText::new(notes.expose().to_owned()),
-        },
+        data,
     })
 }
 
 /// A wiping copy of one custom field. `CustomField` has no `Clone`, so the copy is
 /// rebuilt through `try_field`; a secret goes straight into a new `SecretText`.
 fn copy_field(field: &CustomField) -> Result<CustomField, FieldError> {
-    copy_field_flipping(field, None)
-}
-
-/// [`copy_field`], with the `used` flag of the recovery code at `flip` inverted. `None`,
-/// or a field that holds no such code, gives an exact copy.
-fn copy_field_flipping(
-    field: &CustomField,
-    flip: Option<usize>,
-) -> Result<CustomField, FieldError> {
     let value = match field.value() {
         FieldValue::Text(text) => FieldValue::Text(text.clone()),
         FieldValue::Secret(secret) => {
@@ -417,11 +525,10 @@ fn copy_field_flipping(
         FieldValue::RecoveryCodes(codes) => FieldValue::RecoveryCodes(
             codes
                 .iter()
-                .enumerate()
-                .map(|(i, code)| {
+                .map(|code| {
                     RecoveryCode::new(
                         SecretText::new(code.code().expose().to_owned()),
-                        code.used() ^ (flip == Some(i)),
+                        code.used(),
                     )
                 })
                 .collect(),
@@ -475,9 +582,21 @@ mod tests {
         };
         assert_eq!(format!("{job:?}"), "Job::RevealPhrase(<password hidden>)");
         assert!(!job.kind().is_transfer());
-        let job = Job::SetFields(ItemId::random().unwrap(), Vec::new());
-        assert_eq!(format!("{job:?}"), "Job::SetFields(<item hidden>)");
-        assert_eq!(job.kind(), JobKind::Update);
+        let job = Job::ChangePassword {
+            current: MasterPassword::new("EXAMPLE-pw".to_owned()),
+            new: MasterPassword::new("EXAMPLE-new-pw".to_owned()),
+            params: KdfParams::FLOOR,
+        };
+        assert_eq!(format!("{job:?}"), "Job::ChangePassword(<password hidden>)");
+        let job = Job::UpdateSettings {
+            settings: Settings::default(),
+            password: Some(MasterPassword::new("EXAMPLE-pw".to_owned())),
+        };
+        assert_eq!(format!("{job:?}"), "Job::Settings(<password hidden>)");
+        let job = Job::AddCategory(Text::new("EXAMPLE-name".to_owned()));
+        assert_eq!(format!("{job:?}"), "Job::Category(<name hidden>)");
+        let job = Job::Trash(ItemId::random().unwrap());
+        assert_eq!(format!("{job:?}"), "Job::Trash(<item hidden>)");
     }
 
     #[test]
@@ -534,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_login_keeps_custom_fields() {
+    fn backup_input_keeps_custom_fields() {
         use holm_core::fields::{FieldValue, parse_date, try_field};
         use holm_core::text::{SecretText, Text};
 
@@ -568,7 +687,7 @@ mod tests {
             .unwrap(),
         ];
 
-        let backup = backup_login(&input).expect("a login has a backup");
+        let backup = backup_input(&input).expect("a login has a backup");
         assert_eq!(backup.fields.len(), input.fields.len());
         for (copy, original) in backup.fields.iter().zip(&input.fields) {
             assert_eq!(copy.label(), original.label());

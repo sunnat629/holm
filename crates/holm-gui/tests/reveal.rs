@@ -79,9 +79,10 @@ fn eye_on_create_unlock_and_export() {
     let mut vault = unlocked(dir.path());
     common::new_login(&mut vault);
     vault.run();
-    assert_eq!(eyes(&vault), 1);
+    assert_eq!(eyes(&vault), 2, "the password and the notes");
     vault.get_by_label("Cancel").click();
     vault.run();
+    common::open_settings(&mut vault);
     vault
         .get_by_role_and_label(Role::Button, "Export...")
         .click();
@@ -93,6 +94,7 @@ fn eye_on_create_unlock_and_export() {
 fn eye_hides_on_lock() {
     let dir = tempfile::tempdir().unwrap();
     let mut harness = unlocked(dir.path());
+    common::open_settings(&mut harness);
     harness
         .get_by_role_and_label(Role::Button, "Export...")
         .click();

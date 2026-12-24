@@ -437,7 +437,7 @@ fn edit_fields_on_a_note_saves_to_disk() {
     let dir = tempfile::tempdir().unwrap();
     let (mut harness, _clock, _fake, _id) = open(dir.path());
     select(&mut harness, NOTE);
-    click(&mut harness, messages::EDIT_FIELDS);
+    click(&mut harness, "Edit");
     click(&mut harness, messages::ADD_FIELD);
     replace_last(&mut harness, FIELD_NAME, "Locker");
     replace_last(&mut harness, VALUE, "public-locker");

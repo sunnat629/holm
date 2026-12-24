@@ -5,13 +5,11 @@
 
 pub(crate) mod backup_prompt;
 pub(crate) mod create;
-#[allow(
-    dead_code,
-    reason = "LoginForm and the vault view use it from part B1b"
-)]
 pub(crate) mod fields;
+pub(crate) mod generator;
 pub(crate) mod item_view;
 pub(crate) mod login_form;
+pub(crate) mod settings;
 pub(crate) mod transfer;
 pub(crate) mod unlock;
 pub(crate) mod vault;
@@ -75,7 +73,6 @@ impl FieldIo<'_> {
     /// Draws a multiline [`secret_area`], with the same paste rules as
     /// [`FieldIo::secret_field`]. A pasted text keeps its newlines when `buf` is
     /// multiline.
-    #[allow(dead_code, reason = "the field editor's rows use it from part B1b")]
     pub(crate) fn secret_area(
         &mut self,
         ui: &mut egui::Ui,
