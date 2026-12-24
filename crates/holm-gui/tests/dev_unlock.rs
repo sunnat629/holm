@@ -1,4 +1,4 @@
-#![cfg(all(feature = "dev-unlock", debug_assertions, target_os = "macos"))]
+#![cfg(all(feature = "dev-unlock", debug_assertions))]
 //! The `dev-unlock` feature: a developer's password unlocks an existing vault once at
 //! start, and never otherwise. Fake passwords only.
 

@@ -99,6 +99,15 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
+# Runs a test command that picks a few tests by name or feature. Zero tests run is a failure:
+# cargo calls it a success, and a renamed or switched-off test would go unnoticed.
+some_tests() {
+  local out
+  out="$("$@" 2>&1)" || { printf '%s\n' "$out"; return 1; }
+  printf '%s\n' "$out"
+  grep -qE '^test result: ok\. [1-9]' <<<"$out" || { echo "no test ran" >&2; return 1; }
+}
+
 mkdir -p target/ci
 exec > >(tee "target/ci/$(git rev-parse --short HEAD).log") 2>&1
 echo "NOTE  $(git rev-parse HEAD) on $(uname -sm)"
@@ -227,7 +236,7 @@ dev_unlock_guard_gate() {
   }
 }
 gate dev-unlock-guard dev_unlock_guard_gate
-gate dev-unlock-test cargo test -p holm-gui --features dev-unlock --test dev_unlock --locked
+gate dev-unlock-test some_tests cargo test -p holm-gui --features dev-unlock --test dev_unlock --locked
 # Proves a release binary carries no dev-unlock code: the variable name is only in the
 # feature's module, so it must not appear in the normal release build.
 dev_unlock_absent_gate() {
@@ -244,7 +253,7 @@ gate clippy-fuzzing env RUSTFLAGS="--cfg fuzzing" CARGO_TARGET_DIR=target/cfg-fu
   cargo clippy -p holm-core --features fuzzing --all-targets --locked -- -D warnings
 gate test cargo test --workspace --locked
 if [ "$on_linux" = 1 ]; then
-  gate test-screen-lock dbus-run-session -- cargo test -p holm-platform --features gui-window \
+  gate test-screen-lock some_tests dbus-run-session -- cargo test -p holm-platform --features gui-window \
     --locked --lib screen_lock_signal -- --ignored
   # The whole suite again as Windows programs. The runner is set here on purpose, after the
   # variables from outside were cleared.
